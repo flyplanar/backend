@@ -27,7 +27,7 @@ docker compose logs planar
 
 The log shows a **setup code**. Open your instance in a browser, enter the code and create the administrator account. Until then nobody else can claim it.
 
-Then, in the Planar app: **Settings**, **My instance**, and enter the address.
+Then, in the Planar app: **Settings**, **Planar instance**, and enter the address.
 
 ### HTTPS
 
