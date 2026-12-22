@@ -48,7 +48,7 @@ planar.example.org {
 - **an automatic certificate** from Let's Encrypt, renewed on its own. It needs a public domain name that leads to your server, with port 80 open;
 - **your own certificate**, pasted or read from a file. Phones must trust whoever issued it.
 
-HTTP keeps working next to HTTPS until you turn on **Always use HTTPS**, which can only be done from the https address: you cannot lock yourself out. If the certificate ever expires, HTTP opens again. The HTTPS port is for visitors, not for a proxy: it ignores `X-Forwarded-For`.
+HTTP keeps working next to HTTPS until you turn on **Always use HTTPS**, which can only be done from the https address, so nobody is sent to a page that does not open. Changing the address turns it off again. If the certificate ever expires, HTTP opens again; a browser that came by in the last day may insist on HTTPS until that day is over. The HTTPS port is for visitors, not for a proxy: it ignores `X-Forwarded-For`.
 
 A track upload can weigh a few megabytes: if your proxy limits request sizes (nginx does, at 1 MB), allow 64 MB.
 

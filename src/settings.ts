@@ -167,6 +167,11 @@ export class Settings {
     this.listeners.push(listener);
   }
 
+  /** Whether the environment decides this setting. */
+  isLocked(key: SettingKey): boolean {
+    return this.locked.has(key);
+  }
+
   /** Validates a partial update against the result it would give, without applying it. */
   preview(patch: Record<string, unknown>): { next: SettingValues; changed: SettingKey[] } {
     const next = { ...this.values } as Record<string, unknown>;

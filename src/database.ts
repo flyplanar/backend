@@ -142,6 +142,9 @@ const MIGRATIONS: readonly string[] = [
      PRIMARY KEY (domain, directory)
    ) STRICT;
    CREATE TABLE acme_accounts (directory TEXT PRIMARY KEY, private_key TEXT NOT NULL) STRICT;`,
+
+  // Why the last certificate request failed, as shown in the settings.
+  'ALTER TABLE certificates ADD COLUMN error TEXT;',
 ];
 
 /** Thin layer over node:sqlite: prepared statement cache, migrations and nested-safe transactions. */

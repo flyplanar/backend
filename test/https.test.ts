@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { Agent, request as httpsRequest } from 'node:https';
-import { createServer, type AddressInfo } from 'node:net';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -47,7 +47,7 @@ function open(port: number, ca: string, options: { path?: string; method?: strin
 
 async function startWithHttps(options: Parameters<typeof startInstance>[0] = {}) {
   const httpsPort = await freePort();
-  const h = await startInstance({ ...options, config: { httpsPort, ...options.config } });
+  const h = await startInstance({ now: Date.now(), ...options, config: { httpsPort, ...options.config } });
   await h.app.listen({ host: '127.0.0.1', port: 0 });
   await h.ctx.https.start(h.app.routing);
   const save = async (settings: object) => {
@@ -148,7 +148,8 @@ test('plain HTTP is only turned away once HTTPS is proven to work', async () => 
     assert.equal((await plain('/v1/auth/token', 'POST')).json().error, 'https_required');
     assert.equal((await plain('/health')).statusCode, 200);
     assert.equal((await plain('/.well-known/acme-challenge/nothing')).statusCode, 404);
-    assert.ok((await open(h.httpsPort, certificate, { path: '/v1/instance' })).headers['strict-transport-security']);
+    // Never remembered for longer than a day: the certificate is ours, and could go away.
+    assert.equal((await open(h.httpsPort, certificate, { path: '/v1/instance' })).headers['strict-transport-security'], 'max-age=86400');
 
     // An expired certificate must not lock people out.
     h.clock.now += 91 * DAY;
@@ -156,6 +157,90 @@ test('plain HTTP is only turned away once HTTPS is proven to work', async () => 
   } finally {
     await h.close();
   }
+});
+
+test('a new address or mode has to be proven again, and turning HTTPS off releases browsers', async () => {
+  const h = await startWithHttps();
+  try {
+    const { certificate, privateKey } = selfSigned('planar.test');
+    const publicUrl = `https://planar.test:${h.httpsPort}`;
+    await h.save({ publicUrl, httpsMode: 'own', httpsCertificate: certificate, httpsPrivateKey: privateKey });
+    const secure = (settings: object) => open(h.httpsPort, certificate, {
+      path: '/api/admin/settings', method: 'PATCH', body: JSON.stringify(settings),
+      headers: { cookie: h.cookie(), 'content-type': 'application/json', origin: publicUrl, 'x-planar-web': '1' },
+    });
+    const redirected = async () => (await h.app.inject({ url: '/connect', headers: { host: 'planar.test' } })).statusCode === 307;
+    assert.equal((await secure({ httpsRedirect: true })).status, 200);
+    assert.equal(await redirected(), true);
+
+    // The same certificate covers this port, but nothing listens there.
+    assert.equal(JSON.parse((await secure({ publicUrl: 'https://planar.test:9', httpsRedirect: true })).body).setting, 'httpsRedirect');
+    const moved = JSON.parse((await secure({ publicUrl: 'https://planar.test:9' })).body);
+    assert.deepEqual([moved.values.publicUrl, moved.values.httpsRedirect], ['https://planar.test:9', false]);
+    assert.equal(await redirected(), false);
+
+    assert.equal((await secure({ publicUrl })).status, 200);
+    assert.equal((await secure({ httpsRedirect: true })).status, 200);
+    const off = await secure({ httpsMode: 'off' });
+    assert.deepEqual([off.status, off.headers['strict-transport-security'], JSON.parse(off.body).values.httpsRedirect], [200, 'max-age=0', false]);
+    await h.ctx.https.refresh();
+    // Back over plain HTTP: the redirect did not survive.
+    await h.save({ publicUrl: 'https://planar.test:9', httpsMode: 'own' });
+    assert.equal(h.ctx.https.ready, true);
+    assert.equal(await redirected(), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test('an own certificate that no longer fits is reported, not shown as working', async () => {
+  const h = await startWithHttps();
+  try {
+    const { certificate, privateKey } = selfSigned('planar.test', 30);
+    await h.save({ httpsMode: 'own', httpsCertificate: certificate, httpsPrivateKey: privateKey });
+    assert.equal((await h.state()).error, null);
+    h.clock.now += 40 * DAY;
+    await h.ctx.https.refresh();
+    const state = h.ctx.https.state();
+    assert.deepEqual([state.listening, state.error?.code], [true, 'https_certificate_expired']);
+  } finally {
+    await h.close();
+  }
+});
+
+test('changing the settings gives up the certificate request under way', async () => {
+  let started = 0;
+  const h = await startWithHttps({
+    issueCertificate: ({ signal }) => new Promise((_, reject) => {
+      started += 1;
+      signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+    }),
+  });
+  try {
+    await h.admin.patch('/api/admin/settings', { publicUrl: 'https://planar.example.org', httpsMode: 'automatic' });
+    while (!started) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal((await h.state()).busy, true);
+    await h.save({ httpsMode: 'off' });
+    const state = await h.state();
+    assert.deepEqual([state.busy, state.error], [false, null]);
+    // It is not a failure: nothing makes the next request wait.
+    assert.equal(h.ctx.database.all('SELECT * FROM certificates').length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test('a silent connection does not hold the shutdown', async () => {
+  const h = await startWithHttps();
+  const { certificate, privateKey } = selfSigned('planar.test');
+  await h.save({ httpsMode: 'own', httpsCertificate: certificate, httpsPrivateKey: privateKey });
+  const silent = connect(h.httpsPort, '127.0.0.1');
+  silent.on('error', () => {});
+  await new Promise((resolve) => silent.once('connect', resolve));
+  const started = Date.now();
+  await h.close();
+  assert.ok(Date.now() - started < 6000);
+  silent.destroy();
 });
 
 test('automatic certificates are requested, kept, renewed in time, and failures are not repeated in a loop', async () => {
@@ -174,14 +259,18 @@ test('automatic certificates are requested, kept, renewed in time, and failures 
     },
   });
   try {
-    h.clock.now = Date.now();
-    await h.admin.post('/api/login', { email: 'admin@example.org', password: 'correct horse battery' });
     assert.equal((await h.save({ publicUrl: 'https://planar.example.org', httpsMode: 'automatic' })).statusCode, 200);
     assert.equal(calls.length, 1);
     let state = await h.state();
     assert.deepEqual([state.listening, state.error.code, state.retryAt], [false, 'https_domain_unreachable', h.clock.now + HOUR]);
     await h.ctx.https.refresh();
     assert.equal(calls.length, 1);
+    // Off and on again, like a restart: the reason and the next attempt are still shown.
+    await h.save({ httpsMode: 'off' });
+    assert.equal((await h.state()).error, null);
+    await h.save({ httpsMode: 'automatic' });
+    state = await h.state();
+    assert.deepEqual([calls.length, state.error.code, state.retryAt], [1, 'https_domain_unreachable', h.clock.now + HOUR]);
     h.clock.now += HOUR;
     await h.ctx.https.refresh();
     assert.equal(calls.length, 2);
@@ -232,14 +321,27 @@ test('a busy port is reported without stopping the server', async () => {
   }
 });
 
+test('a busy port stays reported while an automatic certificate is valid', async () => {
+  const blocker = createServer().listen(0, '127.0.0.1');
+  await new Promise((resolve) => blocker.once('listening', resolve));
+  const h = await startWithHttps({ config: { httpsPort: (blocker.address() as AddressInfo).port }, issueCertificate: async () => selfSigned('planar.example.org') });
+  try {
+    await h.save({ publicUrl: 'https://planar.example.org', httpsMode: 'automatic' });
+    await h.ctx.https.refresh();
+    const state = await h.state();
+    assert.deepEqual([state.listening, state.error?.code, state.certificate.names], [false, 'https_port_unavailable', ['planar.example.org']]);
+  } finally {
+    blocker.close();
+    await h.close();
+  }
+});
+
 // Runs against Pebble, the test server of Let's Encrypt, when PEBBLE_HTTP_PORT says where it validates. See ci.yml.
 test('a real ACME server delivers a certificate', { skip: !process.env.PEBBLE_HTTP_PORT, timeout: 60_000 }, async () => {
   const httpsPort = await freePort();
-  const h = await startInstance({ config: { httpsPort, acmeDirectory: 'https://localhost:14000/dir' } });
+  const h = await startInstance({ now: Date.now(), config: { httpsPort, acmeDirectory: 'https://localhost:14000/dir' } });
   try {
     await h.app.listen({ host: '0.0.0.0', port: Number(process.env.PEBBLE_HTTP_PORT) });
-    h.clock.now = Date.now();
-    await h.admin.post('/api/login', { email: 'admin@example.org', password: 'correct horse battery' });
     await h.ctx.https.start(h.app.routing);
     for (const name of ['planar.example.org', 'second.example.org']) {
       assert.equal((await h.admin.patch('/api/admin/settings', { publicUrl: `https://${name}`, httpsMode: 'automatic' })).statusCode, 200);

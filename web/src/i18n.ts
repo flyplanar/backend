@@ -47,7 +47,7 @@ const en = {
   httpsErrors: {
     https_domain_unreachable: 'Let’s Encrypt cannot reach this server on port 80. Check the port forwarding and the firewall.', https_domain_dns: 'The domain name does not lead anywhere yet. Check its DNS records.', https_domain_elsewhere: 'Another server answers at this domain name. Check where it leads.',
     https_ca_unreachable: 'The certificate authority does not answer. Check that this server can reach the internet.', https_rate_limited: 'Too many certificates were requested for this domain. Wait before you try again.', https_refused: 'The certificate authority refused the request.',
-    https_port_unavailable: 'The HTTPS port of this server is already in use.', https_certificate_invalid: 'The saved certificate cannot be used.', https_failed: 'HTTPS could not start. The server log has the reason.',
+    https_port_unavailable: 'The HTTPS port of this server is already in use.', https_certificate_invalid: 'The saved certificate cannot be used.', https_certificate_expired: 'The certificate has expired. Browsers and phones refuse it: replace it.', https_certificate_elsewhere: 'The certificate was made for another address. Browsers and phones refuse it.', https_failed: 'HTTPS could not start. The server log has the reason.',
   } as Record<string, string>,
   language: 'Language', instanceName: 'Name of the instance', version: 'Version', database: 'Database', snapshots: 'Daily copies',
   passwordLogin: 'Sign-in with a password', oidc: 'Single sign-on (OpenID Connect)', oidcEnabled: 'Use single sign-on', issuer: 'Issuer address', issuerHint: 'Address of your provider, such as Authentik, Authelia, Keycloak or Pocket ID.',
@@ -129,7 +129,7 @@ const fr: Dictionary = {
   httpsErrors: {
     https_domain_unreachable: 'Let’s Encrypt n’arrive pas à joindre ce serveur sur le port 80. Vérifie la redirection de port et le pare-feu.', https_domain_dns: 'Le nom de domaine ne mène encore nulle part. Vérifie ses enregistrements DNS.', https_domain_elsewhere: 'Un autre serveur répond à ce nom de domaine. Vérifie où il mène.',
     https_ca_unreachable: 'L’autorité de certification ne répond pas. Vérifie que ce serveur accède à internet.', https_rate_limited: 'Trop de certificats ont été demandés pour ce domaine. Attends avant de réessayer.', https_refused: 'L’autorité de certification a refusé la demande.',
-    https_port_unavailable: 'Le port HTTPS de ce serveur est déjà utilisé.', https_certificate_invalid: 'Le certificat enregistré est inutilisable.', https_failed: 'HTTPS n’a pas pu démarrer. Le journal du serveur en donne la raison.',
+    https_port_unavailable: 'Le port HTTPS de ce serveur est déjà utilisé.', https_certificate_invalid: 'Le certificat enregistré est inutilisable.', https_certificate_expired: 'Le certificat a expiré. Les navigateurs et les téléphones le refusent : remplace-le.', https_certificate_elsewhere: 'Le certificat a été établi pour une autre adresse. Les navigateurs et les téléphones le refusent.', https_failed: 'HTTPS n’a pas pu démarrer. Le journal du serveur en donne la raison.',
   },
   language: 'Langue', instanceName: 'Nom de l’instance', version: 'Version', database: 'Base de données', snapshots: 'Copies quotidiennes',
   passwordLogin: 'Connexion par mot de passe', oidc: 'Authentification unique (OpenID Connect)', oidcEnabled: 'Utiliser l’authentification unique', issuer: 'Adresse de l’émetteur', issuerHint: 'L’adresse de ton fournisseur, par exemple Authentik, Authelia, Keycloak ou Pocket ID.',

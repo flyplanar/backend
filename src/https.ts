@@ -1,7 +1,7 @@
 import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import type { RequestListener } from 'node:http';
 import { createServer, type Server } from 'node:https';
-import { isIP } from 'node:net';
+import { isIP, type Socket } from 'node:net';
 import { createSecureContext } from 'node:tls';
 import { AcmeError, issueCertificate, LETS_ENCRYPT } from './acme.ts';
 import type { Config } from './config.ts';
@@ -84,6 +84,9 @@ export class HttpsService {
   private readonly issue: typeof issueCertificate;
   private readonly answers = new Map<string, string>();
   private readonly stopping = new AbortController();
+  /** The certificate request under way, given up when the address or the mode changes. */
+  private order: AbortController | null = null;
+  private readonly sockets = new Set<Socket>();
   private handler: RequestListener | null = null;
   private server: Server | null = null;
   private listening = false;
@@ -101,6 +104,7 @@ export class HttpsService {
     this.now = now;
     this.issue = issue;
     settings.onChange((keys) => {
+      if (keys.includes('httpsMode') || keys.includes('publicUrl')) this.order?.abort(new Error('The settings changed'));
       if (keys.some((key) => key.startsWith('https') || key === 'publicUrl')) void this.refresh();
     });
   }
@@ -108,8 +112,14 @@ export class HttpsService {
   /** Whether visitors can safely be sent to HTTPS. */
   get ready(): boolean {
     const { current } = this;
-    return this.listening && current !== null && current.leaf.validToDate.getTime() > this.now()
+    return this.settings.get('httpsMode') !== 'off' && this.listening && current !== null && current.leaf.validToDate.getTime() > this.now()
       && this.settings.get('publicUrl').startsWith('https:') && covers(current.leaf, publicHost(this.settings.get('publicUrl')));
+  }
+
+  /** How long browsers may insist on HTTPS: a day, and never longer than the certificate works. */
+  get strictSeconds(): number {
+    if (!this.settings.get('httpsRedirect') || !this.ready) return 0;
+    return Math.min(24 * 60 * 60, Math.floor((this.current!.leaf.validToDate.getTime() - this.now()) / 1000));
   }
 
   get publicAuthority(): boolean {
@@ -180,7 +190,11 @@ export class HttpsService {
       const privateKey = this.settings.get('httpsPrivateKey');
       const leaf = inspectCertificate(certificate, privateKey);
       this.error = null;
-      return this.use({ certificate, privateKey, leaf });
+      if (!await this.use({ certificate, privateKey, leaf })) return;
+      // It was right when it was saved. It keeps being served, so the page can still be opened by those who insist.
+      if (leaf.validToDate.getTime() <= this.now()) this.fail('https_certificate_expired', new Error('The certificate has expired'));
+      else if (!covers(leaf, publicHost(this.settings.get('publicUrl')))) this.fail('https_certificate_elsewhere', new Error('The certificate was made for another address'));
+      return;
     }
     checkHttps({ httpsMode: mode, publicUrl: this.settings.get('publicUrl') } as SettingValues, this.now(), this.publicAuthority);
     await this.automatic(publicHost(this.settings.get('publicUrl')), force);
@@ -199,25 +213,32 @@ export class HttpsService {
       if (privateKey) pair = { certificate: String(row.certificate), privateKey, leaf: new X509Certificate(String(row.certificate)) };
     }
     const now = this.now();
-    if (pair && pair.leaf.validToDate.getTime() > now) await this.use(pair);
+    const usable = pair === null || pair.leaf.validToDate.getTime() <= now || await this.use(pair);
     if (pair) {
       const from = pair.leaf.validFromDate.getTime();
       const to = pair.leaf.validToDate.getTime();
       // Certificates get shorter every year: renew in the last third, whatever their life.
       if (now < to - (to - from) / 3) {
-        this.error = null;
+        if (usable) this.error = null;
         return;
       }
     }
-    if (!force && Number(row?.retry_at ?? 0) > now) return;
+    if (!force && Number(row?.retry_at ?? 0) > now) {
+      // Kept in the database: after a restart, the page still says what went wrong.
+      if (usable && row?.error) this.error = JSON.parse(String(row.error)) as HttpsState['error'];
+      return;
+    }
 
     this.busy = true;
+    const order = new AbortController();
+    this.order = order;
+    const signal = AbortSignal.any([this.stopping.signal, order.signal]);
     try {
       const { certificate, privateKey } = await this.issue({
         directory: this.config.acmeDirectory,
         accountKey: createPrivateKey(this.accountKey()),
         domain,
-        signal: this.stopping.signal,
+        signal,
         publish: (token, answer) => {
           if (answer === null) this.answers.delete(token);
           else this.answers.set(token, answer);
@@ -226,22 +247,23 @@ export class HttpsService {
       const leaf = inspectCertificate(certificate, privateKey);
       this.database.run(
         `INSERT INTO certificates (domain, directory, certificate, private_key, failures, retry_at) VALUES (?, ?, ?, ?, 0, 0)
-         ON CONFLICT (domain, directory) DO UPDATE SET certificate = excluded.certificate, private_key = excluded.private_key, failures = 0, retry_at = 0`,
+         ON CONFLICT (domain, directory) DO UPDATE SET certificate = excluded.certificate, private_key = excluded.private_key, failures = 0, retry_at = 0, error = NULL`,
         domain, this.config.acmeDirectory, certificate, this.box.seal(privateKey, `certificate:${domain}`));
       this.error = null;
       console.log(`HTTPS: new certificate for ${domain}, valid until ${leaf.validToDate.toISOString().slice(0, 10)}`);
       await this.use({ certificate, privateKey, leaf });
     } catch (error) {
-      if (this.stopping.signal.aborted) return;
+      if (signal.aborted) return;
       const failures = Number(row?.failures ?? 0) + 1;
       // Authorities block those who insist. The wait is stored, so restarting does not reset it.
       const wait = Math.max(Math.min(2 ** (failures - 1), 24) * HOUR, error instanceof AcmeError ? (error.retryAfterMs ?? 0) : 0);
-      this.database.run(
-        `INSERT INTO certificates (domain, directory, failures, retry_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (domain, directory) DO UPDATE SET failures = excluded.failures, retry_at = excluded.retry_at`,
-        domain, this.config.acmeDirectory, failures, this.now() + wait);
       this.fail(error instanceof AcmeError ? error.code : 'https_failed', error);
+      this.database.run(
+        `INSERT INTO certificates (domain, directory, failures, retry_at, error) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (domain, directory) DO UPDATE SET failures = excluded.failures, retry_at = excluded.retry_at, error = excluded.error`,
+        domain, this.config.acmeDirectory, failures, this.now() + wait, JSON.stringify(this.error));
     } finally {
+      this.order = null;
       this.busy = false;
     }
   }
@@ -256,12 +278,13 @@ export class HttpsService {
     return key;
   }
 
-  private async use(pair: Pair): Promise<void> {
+  /** Serves this certificate. False when the port cannot be opened, which is then the reported error. */
+  private async use(pair: Pair): Promise<boolean> {
     const context = { cert: pair.certificate, key: pair.privateKey, minVersion: 'TLSv1.2' as const };
     this.current = pair;
     if (this.server) {
       this.server.setSecureContext(context);
-      return;
+      return true;
     }
     const handler = this.handler!;
     const server = createServer({
@@ -272,6 +295,10 @@ export class HttpsService {
       handler(request, response);
     });
     server.maxConnections = 1000;
+    server.on('connection', (socket) => {
+      this.sockets.add(socket);
+      socket.once('close', () => this.sockets.delete(socket));
+    });
     try {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
@@ -282,12 +309,13 @@ export class HttpsService {
       });
     } catch (error) {
       this.fail('https_port_unavailable', error);
-      return;
+      return false;
     }
     server.on('error', (error) => this.fail('https_failed', error));
     this.server = server;
     this.listening = true;
     console.log(`HTTPS: listening on port ${this.config.httpsPort}`);
+    return true;
   }
 
   private async close(): Promise<void> {
@@ -297,7 +325,11 @@ export class HttpsService {
     this.listening = false;
     await new Promise<void>((resolve) => {
       // The answer that turned HTTPS off may still be on its way.
-      const timer = setTimeout(() => server.closeAllConnections(), 3000);
+      const timer = setTimeout(() => {
+        server.closeAllConnections();
+        // The server does not count those that never finished their handshake.
+        for (const socket of this.sockets) socket.destroy();
+      }, 3000);
       server.close(() => { clearTimeout(timer); resolve(); });
       server.closeIdleConnections();
     });

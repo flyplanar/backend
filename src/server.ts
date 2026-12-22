@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { TLSSocket } from 'node:tls';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import swagger from '@fastify/swagger';
@@ -159,9 +160,9 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     reply.header('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
     reply.header('Content-Security-Policy',
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-    // Browsers remember this for a year: only once HTTPS is the way in for everyone.
-    const strict = settings.get('httpsMode') === 'off' ? settings.get('publicUrl').startsWith('https:') : settings.get('httpsRedirect') && ctx.https.ready;
-    if (strict) reply.header('Strict-Transport-Security', 'max-age=31536000');
+    // Browsers obey this even when HTTPS is gone. A proxy keeps its certificate by itself; ours can be turned off or expire.
+    if ((request.raw.socket as TLSSocket).encrypted) reply.header('Strict-Transport-Security', `max-age=${ctx.https.strictSeconds}`);
+    else if (settings.get('httpsMode') === 'off' && settings.get('publicUrl').startsWith('https:')) reply.header('Strict-Transport-Security', 'max-age=31536000');
     if (!request.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
     return payload;
   });

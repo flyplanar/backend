@@ -277,7 +277,7 @@ function Https() {
                   : active.listening ? <Notice tone="good">{here ? t.httpsWorks : t.httpsReady}</Notice> : null}
                 {retry.error ? <Notice tone="wrong">{retry.error}</Notice> : null}
                 {error && !busy && active.retryAt ? <p class="hint">{fill(t.httpsRetryAt, { when: moment(active.retryAt) })}</p> : null}
-                {error && !busy && saved.httpsMode === 'automatic' ? <Button busy={retry.busy} onClick={() => void retry.run(() => api('POST', '/admin/https/retry', {})).then(() => state.reload())}>{t.retry}</Button> : null}
+                {!busy && saved.httpsMode === 'automatic' && (error || !active.listening) ? <Button busy={retry.busy} onClick={() => void retry.run(() => api('POST', '/admin/https/retry', {})).then(() => state.reload())}>{t.retry}</Button> : null}
                 {active.listening && !here ? <a class="button plain" href={`${address}/settings/https`}>{fill(t.httpsOpen, { address: address.replace('https://', '') })}</a> : null}
               </div>
               {certificate ? (

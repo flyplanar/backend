@@ -45,8 +45,8 @@ export class Browser {
   delete = (url: string) => this.send('DELETE', url);
 }
 
-export async function startInstance(options: { config?: Partial<Config>; env?: NodeJS.ProcessEnv; setup?: boolean; issueCertificate?: typeof issueCertificate } = {}) {
-  const clock = { now: Date.parse('2026-12-22T12:00:00Z') };
+export async function startInstance(options: { config?: Partial<Config>; env?: NodeJS.ProcessEnv; setup?: boolean; issueCertificate?: typeof issueCertificate; now?: number } = {}) {
+  const clock = { now: options.now ?? Date.parse('2026-12-22T12:00:00Z') };
   const network = new FakeNetwork();
   const { app, ctx } = await buildServer({
     config: { ...testConfig, ...options.config }, env: options.env, inMemory: true, fetcher: network.fetch, now: () => clock.now,

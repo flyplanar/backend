@@ -16,8 +16,6 @@ const body = (properties: Record<string, unknown>, required = Object.keys(proper
   ({ body: { type: 'object', additionalProperties: false, required, properties } });
 const role = { type: 'string', enum: ['admin', 'member'] } as const;
 
-
-
 /** Refuses settings that would leave nobody able to sign in. */
 function checkSignIn(ctx: Context, next: SettingValues, changed: SettingKey[], admin: User): void {
   if (next.oidcEnabled) {
@@ -38,7 +36,9 @@ function checkSignIn(ctx: Context, next: SettingValues, changed: SettingKey[], a
 
 function checkAddress(ctx: Context, next: SettingValues, changed: SettingKey[], request: FastifyRequest): void {
   if (changed.some((key) => key === 'publicUrl' || key.startsWith('https'))) checkHttps(next, ctx.now(), ctx.https.publicAuthority);
-  if (!changed.includes('httpsRedirect') || !next.httpsRedirect) return;
+  // Set by the environment, it is up to whoever runs the server.
+  if (!next.httpsRedirect || ctx.settings.isLocked('httpsRedirect')) return;
+  if (!changed.some((key) => key === 'httpsRedirect' || key === 'httpsMode' || key === 'publicUrl')) return;
   if (next.httpsMode === 'off') throw new SettingError('httpsRedirect', 'needs a certificate here');
   // Whoever turns this on proves that the address opens: nobody can be sent to a page that does not.
   if ((request.raw.socket as TLSSocket).encrypted !== true || `https://${request.headers.host}` !== next.publicUrl) {
@@ -80,10 +80,17 @@ export function adminRoutes(ctx: Context) {
     app.get('/settings', async () => ({ ...ctx.settings.describe(), redirectUri: ctx.oidc.redirectUri() }));
 
     app.patch<{ Body: Record<string, unknown> }>('/settings', { schema: { body: { type: 'object' } } }, async (request) => {
-      const { next, changed } = ctx.settings.preview(request.body);
+      let patch = request.body;
+      let { next, changed } = ctx.settings.preview(patch);
+      // "Always use HTTPS" was proven for the previous address only. It has to be turned on again from the new one.
+      const moved = changed.includes('publicUrl') || changed.includes('httpsMode');
+      if (moved && next.httpsRedirect && !('httpsRedirect' in patch) && !ctx.settings.isLocked('httpsRedirect')) {
+        patch = { ...patch, httpsRedirect: false };
+        ({ next, changed } = ctx.settings.preview(patch));
+      }
       checkSignIn(ctx, next, changed, request.user!);
       checkAddress(ctx, next, changed, request);
-      ctx.settings.update(request.body);
+      ctx.settings.update(patch);
       if (changed.length) ctx.accounts.record('settings_changed', { userId: request.user!.id, detail: changed.join(', '), ip: request.ip });
       return { ...ctx.settings.describe(), redirectUri: ctx.oidc.redirectUri() };
     });
