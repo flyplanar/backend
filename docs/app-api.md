@@ -1,0 +1,125 @@
+# App API
+
+What the Planar app calls. Every route below `/v1` except `GET /v1/instance` and `POST /v1/auth/token`
+needs `Authorization: Bearer <device token>`. Each phone has its own token, listed and revocable in the
+web interface. Errors are `{ "error": "<code>", "message": "<English text>" }`.
+
+## Discover the instance
+
+`GET /v1/instance` (public)
+
+```json
+{
+  "name": "Planar",
+  "version": "1.0.0",
+  "api": 1,
+  "setupRequired": false,
+  "features": { "status": true, "watches": true, "backup": true }
+}
+```
+
+An older server answers `404`.
+
+## Connect a phone
+
+The app never sees a password. Sign-in (password or OpenID Connect) happens in the browser, then the
+instance hands the app a one-time code. This is the OAuth 2.0 authorization code flow with PKCE (S256).
+
+1. The app creates `state` (random, 16 bytes or more) and `code_verifier` (43 to 128 characters of
+   `A-Z a-z 0-9 - . _ ~`), then opens an authentication session on:
+
+   `{instance}/connect?redirect_uri=planar://instance&state=…&code_challenge=…&device=iPhone`
+
+   `code_challenge` is `base64url(sha256(code_verifier))` without padding. `device` is optional
+   (80 characters at most). `redirect_uri` must be exactly `planar://instance`.
+2. After the person signs in and approves, the browser goes to
+   `planar://instance?code=…&state=…`, or `planar://instance?error=access_denied&state=…`.
+   The app must check `state`.
+3. `POST /v1/auth/token` with `{ "code": "…", "code_verifier": "…", "redirect_uri": "planar://instance" }`
+   answers `200`:
+
+   ```json
+   {
+     "token": "plnr_…",
+     "device": { "id": "uuid", "name": "Alice’s iPhone" },
+     "user": { "id": "uuid", "name": "Alice", "email": "alice@example.org" }
+   }
+   ```
+
+   A code works once and for 2 minutes. A wrong, used or expired code answers `400 invalid_grant`.
+
+`GET /v1/me` answers `{ "device": {…}, "user": {…} }`, or `401` when the token was revoked.
+
+`DELETE /v1/me/device` revokes the calling token (`204`). Backed-up data stays.
+
+A token can also be created by hand in the web interface (Devices) and pasted in the app.
+
+## Backup
+
+Backup is incremental. Each record has a `revision`: an opaque string chosen by the app (64 characters
+at most, for instance a SHA-256 of what it sends). The app compares revisions and only sends what changed.
+
+### `GET /v1/backup/manifest`
+
+```json
+{
+  "flights": [{ "id": "…", "revision": "…", "deleted": false }],
+  "tracks": [{ "id": "…", "revision": "…", "deleted": false }],
+  "usage": { "bytes": 123456, "quotaBytes": 2147483648 }
+}
+```
+
+`deleted: true` means the record is in the trash. Sending it again takes it out of the trash.
+`quotaBytes` is `null` without a quota.
+
+### `POST /v1/backup/flights`
+
+`{ "items": [{ "id": "…", "revision": "…", "data": { …flights row… } }] }`, 1 to 200 items.
+`data` is the row of the app's `flights` table with its column names (`departure_date`, `dep_code`,
+`dep_lat`, …). Unknown scalar columns are kept, so newer apps can back up to older servers.
+Answers `200 { "saved": 200 }`. The whole request is refused if one item is invalid.
+
+### `PUT /v1/backup/tracks/{id}`
+
+Body of 32 MiB at most, 250 000 points at most:
+
+```json
+{
+  "revision": "…",
+  "track": { "flight_id": "…", "started_at": 1766400000000, "ended_at": 1766407200000, "summary": "{…}", "simulated": 0 },
+  "points": {
+    "t": [1766400000000], "lat": [48.99], "lon": [2.55],
+    "alt_gnss_m": [120.5], "ground_speed_mps": [80.1], "track_deg": [270], "vertical_speed_mps": [null],
+    "pressure_hpa": [null], "h_accuracy_m": [5], "source": ["gnss"], "phase": ["takeoff"]
+  },
+  "battery": [{ "t": 1766400000000, "level": 0.8, "charging": 0 }]
+}
+```
+
+Points are stored by column: all arrays have the same length, `t` is strictly increasing. `summary` is the
+JSON text of the app's `tracks.summary` column, or null. Only ended tracks can be backed up.
+Answers `204`. `413 quota_exceeded` when the account is full.
+
+### `POST /v1/backup/deletions`
+
+`{ "flights": ["id"], "tracks": ["id"] }` moves records to the trash. They are erased after the number
+of days set on the instance (30 by default). Unknown ids are ignored. Answers `204`.
+Only call this when the person deletes a given flight or track. Never call it when the app is reset:
+that is when the backup is needed.
+
+### Restore
+
+- `GET /v1/backup/flights?after={id}&limit=200` answers `{ "items": [{ "id", "revision", "data" }], "next": "id" | null }`,
+  without the records in the trash.
+- `GET /v1/backup/tracks/{id}` answers the body that was sent with `PUT`, plus `id`.
+
+Backup routes accept 600 requests per minute and per device; the others 60. Beyond that the answer is
+`429 rate_limited` with `Retry-After`.
+
+## Flight status and watches
+
+- `GET /v1/flights/{number}/{date}?from=LIS&to=OPO`: normalized status, see `/openapi.json`.
+- `POST /v1/watches`, `DELETE /v1/watches/{id}`: change notifications through Expo Push.
+  Creating a watch that exists answers `200` with the same id, so it can be repeated safely.
+- `503 provider_not_configured` when the administrator has not entered a flight data key.
+- `400 date_out_of_range` beyond one year in the past or in the future.
