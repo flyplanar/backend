@@ -24,6 +24,12 @@ test('flights and tracks come back exactly as they were sent', async () => {
     const second = (await phone.send('GET', `/v1/backup/flights?limit=1&after=${first.next}`)).json();
     assert.deepEqual([second.items[0].id, second.next], ['flight-0002', null]);
     assert.deepEqual((await phone.send('GET', '/v1/backup/tracks/track-0001')).json(), { id: 'track-0001', ...sent });
+    // Reading only the headers would cost as much as the track: there is no such route.
+    for (const url of ['/api/tracks/track-0001', '/api/export']) assert.equal((await h.admin.send('HEAD' as 'GET', url)).statusCode, 404);
+    // A track in the trash is not restored on a phone, but still opens on the web.
+    await phone.send('POST', '/v1/backup/deletions', { flights: [], tracks: ['track-0001'] });
+    assert.equal((await phone.send('GET', '/v1/backup/tracks/track-0001')).statusCode, 404);
+    assert.equal((await h.admin.get('/api/tracks/track-0001')).statusCode, 200);
   } finally {
     await h.close();
   }

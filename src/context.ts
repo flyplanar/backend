@@ -61,7 +61,7 @@ export const TRACK_READ = 16 * 1024 * 1024;
 
 /** `onRequest` hook of large transfers. The declared size counts, or the most the route accepts. */
 export const reserveTransfer = (ctx: Context, most: number) => async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-  const declared = request.method === 'GET' ? most : Number(request.headers['content-length'] ?? most);
+  const declared = request.method === 'GET' || request.method === 'HEAD' ? most : Number(request.headers['content-length'] ?? most);
   const release = ctx.transfers.reserve(request.user!.id, Number.isSafeInteger(declared) && declared >= 0 ? Math.min(declared, most) : most);
   if (!release) throw new HttpError(503, 'busy', 'Too many large transfers at once, try again shortly', 5);
   // Emitted when the answer is sent and also when the client goes away.

@@ -242,9 +242,9 @@ export class BackupStore {
     return { items, next: rows.length > limit ? items.at(-1)!.id : null };
   }
 
-  async track(userId: string, id: string): Promise<({ id: string } & TrackInput) | null> {
+  async track(userId: string, id: string, trashed = true): Promise<({ id: string } & TrackInput) | null> {
     const row = this.database.get('SELECT * FROM backup_tracks WHERE user_id = ? AND id = ?', userId, id);
-    if (!row) return null;
+    if (!row || (!trashed && row.deleted_at !== null)) return null;
     const body = JSON.parse((await decompress(row.body as Uint8Array, { maxOutputLength: MAX_TRACK_BYTES })).toString('utf8')) as Pick<TrackInput, 'points' | 'battery'>;
     return {
       id,

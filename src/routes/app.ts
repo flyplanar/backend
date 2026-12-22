@@ -146,8 +146,8 @@ function backupRoutes(ctx: Context) {
       return reply.code(204).send();
     });
 
-    app.get<{ Params: { id: string } }>('/backup/tracks/:id', { onRequest: reserveTransfer(ctx, TRACK_READ), schema: { tags: ['Backup'], summary: 'Read one recorded track' } }, async (request) => {
-      const track = isRecordId(request.params.id) ? await ctx.backup.track(request.user!.id, request.params.id) : null;
+    app.get<{ Params: { id: string } }>('/backup/tracks/:id', { exposeHeadRoute: false, onRequest: reserveTransfer(ctx, TRACK_READ), schema: { tags: ['Backup'], summary: 'Read one recorded track' } }, async (request) => {
+      const track = isRecordId(request.params.id) ? await ctx.backup.track(request.user!.id, request.params.id, false) : null;
       if (!track) throw new HttpError(404, 'track_not_found', 'This track is not saved here');
       return track;
     });

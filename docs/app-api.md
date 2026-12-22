@@ -48,6 +48,11 @@ instance hands the app a one-time code. This is the OAuth 2.0 authorization code
    ```
 
    A code works once and for 2 minutes. A wrong, used or expired code answers `400 invalid_grant`.
+   `409 too_many_devices` means the account already has 50 phones: one must be disconnected in the web
+   interface first. The code is spent in both cases, so start again from step 1.
+
+`error=access_denied` is only sent when the person refuses on the approval page. Someone who gives up earlier,
+at the identity provider for instance, closes the browser: the authentication session ends without an address.
 
 The app needs nothing from OpenID Connect: no client ID, no issuer, no library. When the instance uses single
 sign-on, the page above takes care of it, and the app gets the same code and the same permanent token.
@@ -62,6 +67,8 @@ A token can also be created by hand in the web interface (Devices) and pasted in
 
 Backup is incremental. Each record has a `revision`: an opaque string chosen by the app (64 characters
 at most, for instance a SHA-256 of what it sends). The app compares revisions and only sends what changed.
+Compute it over a fixed list of fields, without the empty ones. If a new column in the app changed every
+revision, each phone would send everything again and undo the deletions made elsewhere.
 
 ### `GET /v1/backup/manifest`
 
@@ -103,9 +110,12 @@ Body of 32 MiB at most, 250 000 points at most:
 }
 ```
 
-Points are stored by column: all arrays have the same length, `t` is strictly increasing. `summary` is the
-JSON text of the app's `tracks.summary` column, or null. Only ended tracks can be backed up.
-Answers `204`. `413 quota_exceeded` when the account is full.
+Points are stored by column: all arrays have the same length, `t` is strictly increasing,
+in whole milliseconds. `lat` and `lon` are never null. `source` is `gnss`, `estimated`, `simulated` or `imported`.
+`phase` is `parked`, `taxi`, `takeoff`, `climb`, `cruise`, `descent`, `approach`, `landing` or `unknown`. `summary` is the
+JSON text of the app's `tracks.summary` column (16 384 characters at most), or null. Only ended tracks can be backed up.
+Answers `204`. `413 quota_exceeded` when the account is full, `413 too_large` when this track is over the limit,
+`400 invalid_backup` when it breaks a rule above: skip that track and go on with the others.
 
 ### `POST /v1/backup/deletions`
 
@@ -118,7 +128,9 @@ that is when the backup is needed.
 
 - `GET /v1/backup/flights?after={id}&limit=200` answers `{ "items": [{ "id", "revision", "data" }], "next": "id" | null }`,
   without the records in the trash.
-- `GET /v1/backup/tracks/{id}` answers the body that was sent with `PUT`, plus `id`.
+- `GET /v1/backup/tracks/{id}` answers the body that was sent with `PUT`, plus `id`. Take the ids from
+  `manifest.tracks` where `deleted` is false. A track in the trash or erased answers `404 track_not_found`:
+  one may be deleted during a restore, so go on with the next.
 
 Backup routes accept 600 requests per minute and per device; the others 60. Beyond that the answer is
 `429 rate_limited` with `Retry-After`. Large transfers share a fixed amount of memory: `503 busy` with
@@ -130,4 +142,7 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
 - `POST /v1/watches`, `DELETE /v1/watches/{id}`: change notifications through Expo Push.
   Creating a watch that exists answers `200` with the same id, so it can be repeated safely.
 - `503 provider_not_configured` when the administrator has not entered a flight data key.
+- `429 watch_limit_device` or `429 watch_limit_instance`: too many flights are followed. Waiting does not help, and
+  there is no `Retry-After`.
+- `429 provider_rate_limited`: the flight data allowance is used up, also without `Retry-After`. Keep the last status.
 - `400 date_out_of_range` beyond one year in the past or in the future.
