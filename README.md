@@ -145,6 +145,7 @@ Node.js 24 runs the TypeScript sources directly.
 npm ci
 npm run dev
 npm run dev:web   # in another terminal
+scripts/dev-https.sh  # a throwaway instance over HTTPS, to try the app in a simulator
 ```
 
 `npm run typecheck` and `npm test` must pass. The API used by the app is described in [docs/app-api.md](docs/app-api.md).
