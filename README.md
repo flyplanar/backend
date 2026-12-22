@@ -1,6 +1,6 @@
 # Planar backend
 
-A home for your [Planar](https://github.com/metrixmedia/planar) flights, on your own server.
+A home for your Planar flights, on your own server.
 
 - **Backup.** The app saves flights and recorded tracks here as you travel, and gets them back on a new phone.
 - **Web logbook.** Every flight on a globe, with replay, altitude and speed, search, statistics and the countries you visited. The map is built in: no tile service, no tracker, no outside request from the browser.
