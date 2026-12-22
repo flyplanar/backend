@@ -7,6 +7,8 @@ export type FlightStatus =
   | 'scheduled' | 'on_time' | 'delayed' | 'boarding' | 'departed' | 'airborne'
   | 'landed' | 'arrived' | 'cancelled' | 'diverted' | 'unknown';
 
+export type StatusProviderId = 'aerodatabox' | 'flightaware' | 'airlabs';
+
 export interface TimeTriple {
   scheduled: string | null;
   estimated: string | null;
@@ -45,7 +47,7 @@ export interface ProviderEndpoint extends FlightEndpoint {
 }
 
 export interface FlightStatusReport {
-  provider: 'aerodatabox';
+  provider: StatusProviderId;
   number: string;
   carrierIata: string | null;
   carrierIcao: string | null;
@@ -70,9 +72,12 @@ export interface FlightStatusReport {
 export class ProviderError extends Error {
   override name = 'ProviderError';
   readonly kind: 'auth' | 'quota' | 'http' | 'format';
-  constructor(kind: ProviderError['kind'], message: string) {
+  /** A quota that refills within a minute or so, unlike a daily or monthly allowance. */
+  readonly brief: boolean;
+  constructor(kind: ProviderError['kind'], message: string, brief = false) {
     super(message);
     this.kind = kind;
+    this.brief = brief;
   }
 }
 

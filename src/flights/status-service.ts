@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { fetchAeroDataBoxStatus, type AeroDataBoxGateway, type FlightStatusReport, type StatusFetch, ProviderError } from './aerodatabox.ts';
+import { fetchAeroDataBoxStatus, type AeroDataBoxGateway, type FlightStatusReport, type StatusFetch, type StatusProviderId, ProviderError } from './aerodatabox.ts';
+import { fetchAirLabsStatus } from './airlabs.ts';
+import { fetchFlightAwareStatus, flightAwareWindow } from './flightaware.ts';
 import type { FlightQuery, FlightStore } from './store.ts';
 
 const MINUTE = 60 * 1000;
@@ -34,6 +36,7 @@ export interface StatusOptions {
 
 /** Read on every call: an administrator can change it while the instance runs. */
 export interface ProviderSettings {
+  provider: StatusProviderId;
   key: string;
   gateway: AeroDataBoxGateway;
   /** 0 means no limit. */
@@ -69,8 +72,9 @@ export function freshnessTtl(report: FlightStatusReport | null, now: number): nu
   return 12 * HOUR;
 }
 
-export function statusCacheKey(gateway: string, query: FlightQuery): string {
-  return createHash('sha256').update([gateway, query.number, query.date, query.from, query.to].join('|')).digest('hex');
+export function statusCacheKey(provider: StatusProviderId, gateway: string, key: string, query: FlightQuery): string {
+  const keyFingerprint = createHash('sha256').update(key).digest('hex');
+  return createHash('sha256').update([provider, gateway, keyFingerprint, query.number, query.date, query.from, query.to].join('|')).digest('hex');
 }
 
 function isTransient(error: unknown): boolean {
@@ -97,11 +101,13 @@ export class FlightStatusService {
   }
 
   cacheKey(query: FlightQuery): string {
-    return statusCacheKey(this.provider().gateway, query);
+    const config = this.provider();
+    return statusCacheKey(config.provider, config.gateway, config.key, query);
   }
 
   async getStatus(query: FlightQuery, options: StatusOptions): Promise<StatusResult> {
-    const key = this.cacheKey(query);
+    const provider = this.provider();
+    const key = statusCacheKey(provider.provider, provider.gateway, provider.key, query);
     const now = this.now();
     const entry = this.store.getCacheEntry(key, now);
     if (entry) {
@@ -111,7 +117,7 @@ export class FlightStatusService {
     try {
       let pending = this.pending.get(key);
       if (!pending) {
-        pending = this.fetchStatus(key, query, options).finally(() => this.pending.delete(key));
+        pending = this.fetchStatus(key, query, options, provider).finally(() => this.pending.delete(key));
         this.pending.set(key, pending);
       }
       return await pending;
@@ -123,23 +129,29 @@ export class FlightStatusService {
     }
   }
 
-  private async fetchStatus(key: string, query: FlightQuery, options: StatusOptions): Promise<StatusResult> {
-    const provider = this.provider();
+  private async fetchStatus(key: string, query: FlightQuery, options: StatusOptions, provider: ProviderSettings): Promise<StatusResult> {
     if (!provider.key) throw new ProviderNotConfiguredError('No flight data key is configured');
-    this.takeBudget(provider, options);
+    const now = this.now();
+    // FlightAware is not asked about dates it cannot answer, so nothing is counted for them.
+    if (provider.provider !== 'flightaware' || flightAwareWindow(query.date, now)) this.takeBudget(provider, options);
     const get: StatusFetch = async (url, init) => {
       // A redirect would carry the key header to another host: refuse it.
       const response = await this.fetcher(url, { headers: init.headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
       return { status: response.status, json: () => response.json() as Promise<unknown> };
     };
-    let report = await fetchAeroDataBoxStatus({
-      gateway: provider.gateway,
-      key: provider.key,
-      flightNumber: query.number,
-      date: query.date,
-      from: query.from,
-      to: query.to,
-    }, get);
+    const request = { key: provider.key, flightNumber: query.number, date: query.date, from: query.from, to: query.to };
+    let report: FlightStatusReport | null;
+    switch (provider.provider) {
+      case 'aerodatabox':
+        report = await fetchAeroDataBoxStatus({ ...request, gateway: provider.gateway }, get);
+        break;
+      case 'flightaware':
+        report = await fetchFlightAwareStatus({ ...request, now }, get);
+        break;
+      case 'airlabs':
+        report = await fetchAirLabsStatus({ ...request, now }, get);
+        break;
+    }
     const fetchedAt = this.now();
     if (report) report = { ...report, fetchedAt };
     this.store.setCacheEntry(key, report, fetchedAt);

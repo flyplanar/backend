@@ -138,7 +138,7 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
 
 ## Flight status and watches
 
-- `GET /v1/flights/{number}/{date}?from=LIS&to=OPO`: normalized status, see `/openapi.json`.
+- `GET /v1/flights/{number}/{date}?from=LIS&to=OPO`: normalized status and the selected provider's `{ name, url }` attribution, see `/openapi.json`. The administrator selects one provider for the instance: AeroDataBox, FlightAware, or AirLabs.
 - `POST /v1/watches`, `DELETE /v1/watches/{id}`: change notifications through Expo Push.
   Creating a watch that exists answers `200` with the same id, so it can be repeated safely.
 - `503 provider_not_configured` when the administrator has not entered a flight data key.
@@ -146,3 +146,5 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
   there is no `Retry-After`.
 - `429 provider_rate_limited`: the flight data allowance is used up, also without `Retry-After`. Keep the last status.
 - `400 date_out_of_range` beyond one year in the past or in the future.
+
+AirLabs returns the closest flight for a flight number, so it only matches around the travel date; its free plan has no status, delay, gate or UTC time, so creating a watch answers `422 flight_not_schedulable`. FlightAware answers from two days before departure: until then status and watches answer `404 flight_not_found`. FlightAware AeroAPI Personal is licensed for one individual's personal use and does not permit transferring or sublicensing its data. A shared instance needs a FlightAware plan that authorizes distribution to its connected users; see the [AeroAPI licenses](https://www.flightaware.com/commercial/aeroapi/).

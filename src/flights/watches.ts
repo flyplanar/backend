@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { AERODATABOX_URL, ProviderError, type FlightStatusReport } from './aerodatabox.ts';
+import { ProviderError, type FlightStatusReport } from './aerodatabox.ts';
+import { STATUS_PROVIDER_INFO } from './status-provider.ts';
 import type { FlightStatusService, StatusResult } from './status-service.ts';
 import type { FlightQuery, FlightStore, WatchProgress, WatchRecord } from './store.ts';
 import { sendExpoPush, type PushMessage } from './push.ts';
@@ -17,6 +18,8 @@ const MIN_FOLLOW_UP_GAP_MS = 15 * MINUTE;
 export const WATCH_REFRESH_REUSE_MS = 2 * MINUTE;
 const PROVIDER_BACKOFF = { baseMs: 5 * MINUTE, capMs: 2 * HOUR };
 const QUOTA_BACKOFF = { baseMs: HOUR, capMs: 24 * HOUR };
+/** For a limit counted per minute: many watches due together must not silence the others for an hour. */
+const BRIEF_QUOTA_BACKOFF = { baseMs: 2 * MINUTE, capMs: 24 * HOUR };
 const DUE_BATCH = 100;
 
 export interface CreateWatchInput extends FlightQuery {
@@ -85,6 +88,8 @@ export class WatchService {
   private quotaStrikes = 0;
   /** Set when the provider rejects the key: only a new configuration helps. */
   private providerDisabled = false;
+  /** Changes with the provider settings, to recognise answers to requests made with the previous ones. */
+  private generation = 0;
 
   constructor(store: FlightStore, status: FlightStatusService, options: WatchServiceOptions = {}) {
     this.store = store;
@@ -160,6 +165,7 @@ export class WatchService {
 
   /** Called when the provider key, gateway or limits change: earlier refusals no longer apply. */
   resume(): void {
+    this.generation += 1;
     this.providerDisabled = false;
     this.pausedUntil = 0;
     this.quotaStrikes = 0;
@@ -227,9 +233,12 @@ export class WatchService {
       return;
     }
     let result: StatusResult;
+    const { generation } = this;
     try {
       result = await this.refresh(watch, pass);
     } catch (error) {
+      // Refused under settings that have changed since: the watch is still due, the next pass uses the new ones.
+      if (generation !== this.generation) return;
       this.afterProviderError(watch, now, error);
       return;
     }
@@ -257,9 +266,17 @@ export class WatchService {
           progress.notified = watch.snapshot;
           progress.notifiedAt = watch.snapshotAt;
         }
-        const changes = changedFields(baseline, report);
+        // Another source words gates and delays its own way: start again from it, unless the flight is
+        // over, because the watch ends there and nothing later would tell.
+        const sameSource = baseline.provider === report.provider;
+        const over = TERMINAL_STATUSES.has(report.status) && report.status !== baseline.status;
+        const changes = sameSource ? changedFields(baseline, report) : over ? ['status'] : [];
+        if (!sameSource && !over) {
+          progress.notified = report;
+          progress.notifiedAt = result.fetchedAt;
+        }
         if (changes.length > 0) {
-          const outcome = await sendExpoPush(notification(watch, changes), this.fetcher);
+          const outcome = await sendExpoPush(notification(watch, changes, report), this.fetcher);
           if (outcome.kind === 'token_invalid') {
             pass.deadTokens.add(watch.expoPushToken);
             const removed = this.store.deleteWatchesForToken(watch.expoPushToken);
@@ -326,9 +343,10 @@ export class WatchService {
     }
 
     let delay: number;
+    const brief = error instanceof ProviderError && error.brief;
     if (kind === 'quota') {
       this.quotaStrikes += 1;
-      delay = backoff(QUOTA_BACKOFF, this.quotaStrikes);
+      delay = backoff(brief ? BRIEF_QUOTA_BACKOFF : QUOTA_BACKOFF, this.quotaStrikes);
       this.pausedUntil = Math.max(this.pausedUntil, now + delay);
       this.onError(`Flight data provider quota reached; watch checks paused for ${minutes(delay)} min`);
     } else {
@@ -340,14 +358,15 @@ export class WatchService {
     let nextCheckIndex = watch.nextCheckIndex;
     let nextCheckAt = now + delay;
     const upcoming = watch.checkpoints.findIndex((at) => at > now);
-    if (upcoming < 0) {
-      // Failed checks after arrival use up the bounded follow-ups too.
+    if (upcoming < 0 && !brief) {
+      // Failed checks after arrival use up the bounded follow-ups too. A limit per minute does not:
+      // its short retries would end the watch within minutes, so only its expiry does.
       if (followUps >= FOLLOW_UP_OFFSETS_MS.length) {
         this.store.deleteWatch(watch.id);
         return;
       }
       followUps += 1;
-    } else if (watch.checkpoints[upcoming]! < nextCheckAt) {
+    } else if (upcoming >= 0 && watch.checkpoints[upcoming]! < nextCheckAt) {
       nextCheckIndex = upcoming;
       nextCheckAt = watch.checkpoints[upcoming]!;
     }
@@ -394,15 +413,16 @@ const FRENCH_LABELS: Record<string, string> = {
   'arrival delay': 'retard à l’arrivée',
 };
 
-function notification(watch: WatchRecord, changes: string[]): PushMessage {
+function notification(watch: WatchRecord, changes: string[], report: FlightStatusReport): PushMessage {
   const labels = watch.locale === 'fr' ? changes.map((change) => FRENCH_LABELS[change] ?? change) : changes;
+  const attribution = STATUS_PROVIDER_INFO[report.provider];
   return {
     to: watch.expoPushToken,
     title: watch.locale === 'fr' ? `Mise à jour du vol ${watch.number}` : `Flight ${watch.number} update`,
     body: watch.locale === 'fr'
-      ? `Changement : ${labels.join(', ')}. Données AeroDataBox (${AERODATABOX_URL}).`
-      : `Changed: ${labels.join(', ')}. AeroDataBox data (${AERODATABOX_URL}).`,
+      ? `Changement : ${labels.join(', ')}. Données ${attribution.name} (${attribution.url}).`
+      : `Changed: ${labels.join(', ')}. ${attribution.name} data (${attribution.url}).`,
     sound: 'default',
-    data: { watchId: watch.id, number: watch.number, date: watch.date, attribution: AERODATABOX_URL },
+    data: { watchId: watch.id, number: watch.number, date: watch.date, attribution: attribution.url },
   };
 }

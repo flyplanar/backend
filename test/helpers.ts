@@ -53,6 +53,7 @@ export function jsonResponse(body: unknown, status = 200): Response {
 export class FakeNetwork {
   providerCalls = 0;
   providerUrls: string[] = [];
+  providerHeaders: Record<string, string>[] = [];
   pushes: Array<Record<string, unknown>> = [];
   provider: (url: string) => Response | Promise<Response> = () => jsonResponse([]);
   push: (message: Record<string, unknown>) => Response | Promise<Response> = () =>
@@ -67,11 +68,12 @@ export class FakeNetwork {
     }
     this.providerCalls += 1;
     this.providerUrls.push(url);
+    this.providerHeaders.push({ ...(init?.headers as Record<string, string> | undefined) });
     return this.provider(url);
   };
 }
 
-export const provider: ProviderSettings = { key: 'provider-test-key', gateway: 'direct', monthlyCalls: 0, dailyCallsPerUser: 0 };
+export const provider: ProviderSettings = { provider: 'aerodatabox', key: 'provider-test-key', gateway: 'direct', monthlyCalls: 0, dailyCallsPerUser: 0 };
 export const userId = 'user-1';
 export const deviceId = 'phone-1';
 
@@ -90,14 +92,15 @@ export function watchHarness(start: number, limits?: WatchLimits) {
   const network = new FakeNetwork();
   const { store, close } = flightStore();
   const errors: string[] = [];
-  const status = new FlightStatusService(() => provider, store, network.fetch, () => clock.now);
+  const settings = { ...provider };
+  const status = new FlightStatusService(() => settings, store, network.fetch, () => clock.now);
   const watches = new WatchService(store, status, {
     fetcher: network.fetch,
     now: () => clock.now,
     onError: (message) => errors.push(message),
     limits: limits && (() => limits),
   });
-  return { clock, network, store, close, status, watches, errors };
+  return { clock, network, store, close, status, watches, errors, settings };
 }
 
 export const tp123 = { number: 'TP123', date: flightDate, from: 'LIS', to: 'OPO' };

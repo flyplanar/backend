@@ -49,7 +49,8 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
   const accounts = new Accounts(database, now);
   const flights = new FlightStore(database);
   const status = new FlightStatusService(() => ({
-    key: settings.get('aerodataboxKey'),
+    provider: settings.get('statusProvider'),
+    key: settings.get(`${settings.get('statusProvider')}Key`),
     gateway: settings.get('aerodataboxGateway'),
     monthlyCalls: settings.get('providerMonthlyCalls'),
     dailyCallsPerUser: settings.get('providerDailyCallsPerUser'),
@@ -62,7 +63,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     limits: () => ({ perDevice: settings.get('watchLimitPerDevice'), total: settings.get('watchLimitTotal') }),
   });
   settings.onChange((keys) => {
-    if (keys.some((key) => key.startsWith('aerodatabox') || key.startsWith('provider'))) watches.resume();
+    if (keys.some((key) => /^(statusProvider|provider|aerodatabox|flightaware|airlabs)/.test(key))) watches.resume();
   });
   const quarter = 15 * MINUTE;
   const ctx: Context = {

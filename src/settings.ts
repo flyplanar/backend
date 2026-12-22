@@ -24,9 +24,12 @@ export const DEFINITIONS = {
   /** Sends plain HTTP visitors to publicUrl. */
   httpsRedirect: { type: 'boolean', default: false },
 
+  statusProvider: { type: 'choice', default: 'aerodatabox', choices: ['aerodatabox', 'flightaware', 'airlabs'] },
   aerodataboxKey: { type: 'secret', default: '', maxLength: 300 },
   aerodataboxGateway: { type: 'choice', default: 'rapidapi', choices: ['rapidapi', 'apimarket', 'direct'] },
-  /** 0 means no limit. The free AeroDataBox plan covers about 200 flight statuses a month. */
+  flightawareKey: { type: 'secret', default: '', maxLength: 300 },
+  airlabsKey: { type: 'secret', default: '', maxLength: 300 },
+  /** 0 means no limit. The default is a conservative shared limit for the instance. */
   providerMonthlyCalls: { type: 'integer', default: 200, min: 0, max: 1_000_000 },
   providerDailyCallsPerUser: { type: 'integer', default: 30, min: 0, max: 100_000 },
   watchLimitPerDevice: { type: 'integer', default: 20, min: 1, max: 1000 },

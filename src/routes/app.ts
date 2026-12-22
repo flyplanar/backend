@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Device, User } from '../accounts.ts';
 import { isRecordId } from '../backup.ts';
 import { enforce, errorSchema, HttpError, reserveTransfer, TRACK_READ, type Context } from '../context.ts';
-import { AERODATABOX_URL } from '../flights/aerodatabox.ts';
+import { STATUS_PROVIDER_INFO } from '../flights/status-provider.ts';
 import { providerHttpStatus } from '../flights/status-service.ts';
 import { WatchLimitError, WatchScheduleError } from '../flights/watches.ts';
 
@@ -206,7 +206,7 @@ function flightRoutes(ctx: Context) {
       }
       reply.header('X-Planar-Cache', result.stale ? 'STALE' : result.cached ? 'HIT' : 'MISS');
       if (!result.report) throw new HttpError(404, 'flight_not_found', 'No matching flight was found');
-      return { report: result.report, attribution: { name: 'AeroDataBox', url: AERODATABOX_URL } };
+      return { report: result.report, attribution: STATUS_PROVIDER_INFO[result.report.provider] };
     });
 
     app.post<{ Body: { number: string; date: string; from: string; to: string; expoPushToken: string; locale?: 'en' | 'fr' } }>('/watches', {

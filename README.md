@@ -4,7 +4,7 @@ A home for your Planar flights, on your own server.
 
 - **Backup.** The app saves flights and recorded tracks here as you travel, and gets them back on a new phone.
 - **Web logbook.** Every flight on a globe, with replay, altitude and speed, search, statistics and the countries you visited. The map is built in: no tile service, no tracker, no outside request from the browser.
-- **Live flight status.** One [AeroDataBox](https://aerodatabox.com) key serves everyone on the instance, with delay and gate notifications.
+- **Live flight status.** Choose [AeroDataBox](https://aerodatabox.com), [FlightAware](https://www.flightaware.com/commercial/aeroapi/), or [AirLabs](https://airlabs.co) for status and gate notifications to connected phones.
 - **Accounts for the family.** Passwords, single sign-on with OpenID Connect, or both. Each phone has its own access, which you can cut at any time.
 
 Your data stays in one folder. Nothing is sent to the Planar team.
@@ -85,8 +85,11 @@ Everything is in the web interface. You can also fix any setting from the enviro
 | `PLANAR_HTTPS_MODE` | `off` | `off`, `automatic` or `own` |
 | `PLANAR_HTTPS_CERTIFICATE`, `PLANAR_HTTPS_PRIVATE_KEY` | | PEM text for `own`, with `\n` for line breaks |
 | `PLANAR_HTTPS_REDIRECT` | `false` | Sends HTTP visitors to the public address |
+| `PLANAR_STATUS_PROVIDER` | `aerodatabox` | `aerodatabox`, `flightaware` or `airlabs` |
 | `PLANAR_AERODATABOX_KEY` | | Flight data key |
 | `PLANAR_AERODATABOX_GATEWAY` | `rapidapi` | `rapidapi`, `apimarket` or `direct` |
+| `PLANAR_FLIGHTAWARE_KEY` | | FlightAware AeroAPI key |
+| `PLANAR_AIRLABS_KEY` | | AirLabs API key |
 | `PLANAR_PROVIDER_MONTHLY_CALLS` | `200` | For the whole instance, 0 for no limit |
 | `PLANAR_PROVIDER_DAILY_CALLS_PER_USER` | `30` | 0 for no limit |
 | `PLANAR_BACKUP_QUOTA_MB` | `2048` | Per person, 0 for no limit |
@@ -133,9 +136,11 @@ The `1` tag follows every compatible version. `edge` follows the main branch. Im
 gh attestation verify oci://ghcr.io/planarair/backend:1 --owner planarair
 ```
 
-## What notifications share
+## Flight data and notifications
 
-To notify a phone, the instance sends the notification token, the text (flight number and what changed) to Expo's push service, which passes it to Apple or Google. Flight status requests go to AeroDataBox with the flight number, date and airports. Backups are never sent anywhere.
+Only the selected provider is queried for a flight. The instance returns its name and link with each status so the app can show the right attribution. FlightAware answers from two days before departure. AirLabs returns the closest flight for a number, so it only matches around the day of travel, and its free plan gives scheduled times without status, delays or gates, so without notifications. FlightAware AeroAPI Personal is licensed for one individual and does not permit transferring or sublicensing its data; use an AeroAPI plan that allows distribution to everyone who can access status on this instance. See the [FlightAware Personal License](https://www.flightaware.com/commercial/aeroapi/AeroAPI_Personal_License_Jul2026_v2.pdf) and [AeroAPI plan details](https://www.flightaware.com/commercial/aeroapi/).
+
+To notify a phone, the instance sends the notification token and the text (flight number and what changed) to Expo's push service, which passes it to Apple or Google. Flight status requests go to the selected provider with the flight number, date and airports. Backups are never sent anywhere.
 
 Backups are readable by whoever runs the server. Use an instance you trust.
 

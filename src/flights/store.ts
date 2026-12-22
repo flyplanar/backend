@@ -2,7 +2,7 @@ import type { Database, Row } from '../database.ts';
 import type { FlightStatusReport } from './aerodatabox.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
-/** Longest time provider data may be kept (AeroDataBox licence): a retention limit, not a freshness TTL. */
+/** Conservative provider data retention cap: a retention limit, not a freshness TTL. */
 export const CACHE_MAX_AGE_MS = 7 * DAY;
 
 export interface FlightQuery {
