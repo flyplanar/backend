@@ -50,6 +50,21 @@ test('a wrong email and a wrong password look the same, and guesses are limited 
   }
 });
 
+test('the activity journal forgets addresses after six months', async () => {
+  const h = await startInstance();
+  try {
+    h.clock.now += 179 * 24 * 60 * 60 * 1000;
+    h.ctx.accounts.purge();
+    assert.ok(h.ctx.accounts.listEvents().some((event) => event.kind === 'setup'));
+    h.clock.now += 2 * 24 * 60 * 60 * 1000;
+    h.ctx.accounts.record('login_failed', { detail: 'someone@example.org', ip: '192.0.2.1' });
+    h.ctx.accounts.purge();
+    assert.deepEqual(h.ctx.accounts.listEvents().map((event) => event.kind), ['login_failed']);
+  } finally {
+    await h.close();
+  }
+});
+
 test('guesses from many addresses are limited without locking out the owner', async () => {
   const h = await startInstance();
   try {

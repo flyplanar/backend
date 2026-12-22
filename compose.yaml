@@ -3,6 +3,10 @@ services:
     image: ghcr.io/planarair/backend:1
     container_name: planar
     restart: unless-stopped
+    # The log holds visitors' addresses: old lines go away by themselves.
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "3" }
     ports:
       # Only this machine can reach it: put an HTTPS reverse proxy in front.
       - "127.0.0.1:3000:3000"

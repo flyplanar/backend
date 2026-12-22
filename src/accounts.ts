@@ -8,6 +8,8 @@ export const SESSION_MAX_MS = 180 * DAY;
 const CONNECT_CODE_MS = 2 * 60 * 1000;
 const SEEN_RESOLUTION_MS = 60 * 1000;
 const EVENTS_KEPT = 2000;
+/** The journal holds addresses and emails: no longer than looking back at an intrusion takes. */
+const EVENTS_MAX_MS = 180 * DAY;
 export const MIN_PASSWORD = 10;
 
 export type Role = 'admin' | 'member';
@@ -401,6 +403,6 @@ export class Accounts {
   purge(): void {
     const now = this.now();
     this.database.run('DELETE FROM sessions WHERE last_seen_at <= ? OR created_at <= ?', now - SESSION_IDLE_MS, now - SESSION_MAX_MS);
-    this.database.run('DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - ?', EVENTS_KEPT);
+    this.database.run('DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - ? OR at <= ?', EVENTS_KEPT, now - EVENTS_MAX_MS);
   }
 }
