@@ -116,9 +116,14 @@ export class OidcService {
     return { location: location.href, cookie: this.box.seal(JSON.stringify(flow), PURPOSE), maxAgeSeconds: FLOW_MS / 1000 };
   }
 
-  async finish(cookie: string | undefined, query: string): Promise<{ identity: OidcIdentity; returnTo: string; linkUserId: string | null }> {
+  /** What this browser was doing when it left for the provider, to bring it back there even after a refusal. */
+  flow(cookie: string | undefined): Flow | null {
     const opened = cookie ? this.box.open(cookie, PURPOSE) : null;
-    const flow = opened ? (JSON.parse(opened) as Flow) : null;
+    return opened ? (JSON.parse(opened) as Flow) : null;
+  }
+
+  async finish(cookie: string | undefined, query: string): Promise<{ identity: OidcIdentity; returnTo: string; linkUserId: string | null }> {
+    const flow = this.flow(cookie);
     if (!flow || flow.expiresAt <= this.now()) throw new OidcError('oidc_expired', 'This sign-in took too long, start again');
     const config = await this.discover();
     let claims: Record<string, unknown>;

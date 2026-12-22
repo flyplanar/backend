@@ -40,6 +40,9 @@ test('unknown people are refused unless an administrator invited them', async ()
   const { h, provider, close } = await setup();
   try {
     assert.equal(await signIn(h.browser(), provider), '/login?error=oidc_no_account');
+    // Someone connecting a phone keeps that destination, to try again or use a password.
+    const connect = encodeURIComponent('/connect?state=a');
+    assert.equal(await signIn(h.browser(), provider, `?returnTo=${connect}`), `/login?error=oidc_no_account&returnTo=${connect}`);
     await h.admin.post('/api/admin/users', { email: 'alice@example.org', name: 'Alice', role: 'member', withPassword: false });
     provider.state.claims.email_verified = false;
     assert.equal(await signIn(h.browser(), provider), '/login?error=oidc_link_required');

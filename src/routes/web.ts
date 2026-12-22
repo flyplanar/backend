@@ -125,19 +125,19 @@ export function webRoutes(ctx: Context) {
         setCookie(ctx, request, reply, OIDC_COOKIE, flow.cookie, '/api/oidc', flow.maxAgeSeconds);
         return reply.redirect(flow.location, 303);
       } catch (error) {
-        return reply.redirect(errorPage(link, error), 303);
+        return reply.redirect(errorPage(link, error, safeReturnPath(request.query.returnTo)), 303);
       }
     });
 
     app.get('/oidc/callback', async (request, reply) => {
       reply.clearCookie(OIDC_COOKIE, { path: '/api/oidc' });
-      let link = false;
+      const started = ctx.oidc.flow(request.cookies[OIDC_COOKIE]);
+      const link = Boolean(started?.linkUserId);
       try {
         enforce(ctx.limits.signInAddress, request.ip);
         if (!ctx.oidc.enabled) throw new OidcError('oidc_disabled', 'Single sign-on is not configured');
         const at = request.url.indexOf('?');
         const result = await ctx.oidc.finish(request.cookies[OIDC_COOKIE], at < 0 ? '' : request.url.slice(at));
-        link = result.linkUserId !== null;
         if (link) {
           if (request.user?.id !== result.linkUserId) throw new OidcError('oidc_expired', 'Sign in again, then link single sign-on');
           ctx.accounts.linkOidc(result.linkUserId!, result.identity);
@@ -150,7 +150,7 @@ export function webRoutes(ctx: Context) {
         return reply.redirect(result.returnTo, 303);
       } catch (error) {
         ctx.accounts.record('oidc_failed', { detail: errorCode(error), ip: request.ip });
-        return reply.redirect(errorPage(link, error), 303);
+        return reply.redirect(errorPage(link, error, started?.returnTo), 303);
       }
     });
 
@@ -178,7 +178,9 @@ function isSameOrigin(ctx: Context, request: FastifyRequest): boolean {
 
 const errorCode = (error: unknown) =>
   error instanceof OidcError || error instanceof AccountError || error instanceof HttpError ? error.code : 'oidc_failed';
-const errorPage = (link: boolean, error: unknown) => `${link ? '/account' : '/login'}?error=${encodeURIComponent(errorCode(error))}`;
+/** Keeps the destination: someone connecting a phone can try again, or sign in another way. */
+const errorPage = (link: boolean, error: unknown, returnTo = '/') =>
+  `${link ? '/account' : '/login'}?error=${encodeURIComponent(errorCode(error))}${link || returnTo === '/' ? '' : `&returnTo=${encodeURIComponent(returnTo)}`}`;
 
 function accountRoutes(ctx: Context) {
   return async (app: FastifyInstance) => {
@@ -252,7 +254,7 @@ function libraryRoutes(ctx: Context) {
       backupEnabled: ctx.settings.get('backupEnabled'),
     }));
 
-    app.get<{ Params: { id: string } }>('/tracks/:id', { onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request) => {
+    app.get<{ Params: { id: string } }>('/tracks/:id', { exposeHeadRoute: false, onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request) => {
       const track = await ctx.backup.track(request.user!.id, request.params.id);
       if (!track) throw new HttpError(404, 'track_not_found', 'This track is not saved here');
       return track;
@@ -273,7 +275,7 @@ function libraryRoutes(ctx: Context) {
     });
 
     /** Same file as "Export my data" in the app, so either one can be read back here. */
-    app.get('/export', { onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request, reply) => {
+    app.get('/export', { exposeHeadRoute: false, onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request, reply) => {
       const date = new Date(ctx.now()).toISOString();
       reply.header('Content-Type', 'application/json; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename="planar-${date.slice(0, 10)}.json"`);
