@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts a throwaway instance on https://localhost:3443, for the app in a simulator: it only accepts HTTPS.
+# Starts a throwaway instance on https://localhost:3443, to try the app over HTTPS in a simulator.
 # Everything it writes stays in .dev/ (ignored by git). Delete that folder to start again.
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,7 +18,7 @@ cd ..
 [ -f web/dist/index.html ] || npm run build
 cat <<TEXT
 
-  Trust the certificate once in the running iOS simulator, from another terminal:
+  To skip the certificate warning, trust it once in the running iOS simulator, from another terminal:
     xcrun simctl keychain booted add-root-cert "$PWD/.dev/ca.pem"
   Then connect the app to https://localhost:3443 (setup code: DEV-SETUP-CODE)
 

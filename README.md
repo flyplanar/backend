@@ -31,7 +31,9 @@ Then, in the Planar app: **Settings**, **Planar instance**, and enter the addres
 
 ### HTTPS
 
-The app only accepts HTTPS. There are two ways to get it.
+Use HTTPS as soon as your instance can be reached from the internet. On a home network or behind a VPN, recent versions of the iPhone app can also connect over plain HTTP, after a warning: what it exchanges with Planar, its access token included, is then readable by whoever can listen on that network.
+
+There are two ways to get HTTPS.
 
 **With a reverse proxy.** Any of them works; with [Caddy](https://caddyserver.com) on the same machine this is all there is to write:
 
@@ -46,7 +48,7 @@ planar.example.org {
 **Without one.** Planar can hold the certificate itself. In `compose.yaml`, publish ports 80 and 443 as the comments show and set `PLANAR_TRUST_PROXY` to `0`. Then, in **Settings, Address and HTTPS**, enter your `https://` address and choose:
 
 - **an automatic certificate** from Let's Encrypt, renewed on its own. It needs a public domain name that leads to your server, with port 80 open;
-- **your own certificate**, pasted or read from a file. Phones must trust whoever issued it.
+- **your own certificate**, pasted or read from a file. If the phone does not trust whoever issued it, recent versions of the iPhone app show its fingerprint and let you accept that exact certificate; replacing it means connecting again. Browsers show their own warning.
 
 HTTP keeps working next to HTTPS until you turn on **Always use HTTPS**, which can only be done from the https address, so nobody is sent to a page that does not open. Changing the address turns it off again. If the certificate ever expires, HTTP opens again; a browser that came by in the last day may insist on HTTPS until that day is over. The HTTPS port is for visitors, not for a proxy: it ignores `X-Forwarded-For`.
 
