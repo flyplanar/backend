@@ -21,4 +21,4 @@ if (!user) {
 const password = readableCode(4);
 await accounts.setPassword(user.id, password);
 accounts.record('password_reset', { userId: user.id });
-console.log(`\n  New password: ${password}\n\n  Every browser of this account was signed out. Change it in Account.`);
+console.log(`\n  New password: ${password}\n\n  Every browser of this account was signed out. Change it in Account.\n  Phones stay connected: remove the ones you do not know in Phones.`);
