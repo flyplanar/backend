@@ -102,10 +102,7 @@ export function adminRoutes(ctx: Context) {
     // People. Their flights are never shown here.
 
     app.get('/users', async () => ({
-      users: ctx.accounts.list().map((user) => {
-        const { flights, tracks, usage } = ctx.backup.manifest(user.id);
-        return { ...user, flights: flights.length, tracks: tracks.length, bytes: usage.bytes, devices: ctx.accounts.listDevices(user.id).length };
-      }),
+      users: ctx.accounts.list().map((user) => ({ ...user, ...ctx.backup.count(user.id), devices: ctx.accounts.listDevices(user.id).length })),
     }));
 
     app.post<{ Body: { email: string; name: string; role: Role; withPassword: boolean } }>('/users', {

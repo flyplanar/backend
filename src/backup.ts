@@ -142,6 +142,7 @@ export function previewLine(points: Pick<Points, 'lat' | 'lon'>, max = PREVIEW_P
   return line;
 }
 
+type Kind = 'flights' | 'tracks';
 export interface Usage { bytes: number; quotaBytes: number | null }
 
 /** Flights and tracks sent by phones. Every query is bound to one account. */
@@ -168,11 +169,29 @@ export class BackupStore {
     if (quotaBytes !== null && bytes > quotaBytes) throw new BackupError('quota_exceeded', 'This account has no backup space left', 413);
   }
 
+  /** What a phone compares itself with. Erased records stay listed as deleted, without their content. */
   manifest(userId: string) {
-    const entries = (table: 'backup_flights' | 'backup_tracks') =>
-      this.database.all(`SELECT id, revision, deleted_at FROM ${table} WHERE user_id = ? ORDER BY id`, userId)
-        .map((row) => ({ id: String(row.id), revision: String(row.revision), deleted: row.deleted_at !== null }));
-    return { flights: entries('backup_flights'), tracks: entries('backup_tracks'), usage: this.usage(userId) };
+    const entries = (kind: Kind) =>
+      this.database.all(
+        `SELECT id, revision, deleted_at IS NOT NULL AS deleted FROM backup_${kind} WHERE user_id = ?1
+         UNION ALL SELECT id, revision, 1 FROM backup_erased WHERE user_id = ?1 AND kind = '${kind}' ORDER BY id`, userId)
+        .map((row) => ({ id: String(row.id), revision: String(row.revision), deleted: row.deleted === 1 }));
+    return { flights: entries('flights'), tracks: entries('tracks'), usage: this.usage(userId) };
+  }
+
+  /** Ids saved here, trash included and erased ones left out. */
+  savedIds(userId: string): Record<Kind, Set<string>> {
+    const ids = (kind: Kind) => new Set(this.database.all(`SELECT id FROM backup_${kind} WHERE user_id = ?`, userId).map((row) => String(row.id)));
+    return { flights: ids('flights'), tracks: ids('tracks') };
+  }
+
+  count(userId: string): { flights: number; tracks: number; bytes: number } {
+    const n = (kind: Kind) => Number(this.database.get(`SELECT COUNT(*) AS n FROM backup_${kind} WHERE user_id = ? AND deleted_at IS NULL`, userId)!.n);
+    return { flights: n('flights'), tracks: n('tracks'), bytes: this.usage(userId).bytes };
+  }
+
+  private forgetErased(kind: Kind, userId: string, id: string): void {
+    this.database.run('DELETE FROM backup_erased WHERE user_id = ? AND kind = ? AND id = ?', userId, kind, id);
   }
 
   saveFlights(userId: string, items: unknown[]): number {
@@ -185,6 +204,7 @@ export class BackupStore {
              updated_at = excluded.updated_at, deleted_at = NULL`,
           userId, id, revision, json, Buffer.byteLength(json), this.now(),
         );
+        this.forgetErased('flights', userId, id);
       }
       const { n } = this.database.get('SELECT COUNT(*) AS n FROM backup_flights WHERE user_id = ?', userId)!;
       if (Number(n) > MAX_FLIGHTS) throw new BackupError('quota_exceeded', 'This account has too many flights', 413);
@@ -208,6 +228,7 @@ export class BackupStore {
            preview = excluded.preview, bytes = excluded.bytes, updated_at = excluded.updated_at, body = excluded.body, deleted_at = NULL`,
         userId, id, revision, track.flight_id, track.started_at, track.ended_at, track.summary, track.simulated, points.t.length, preview, bytes, this.now(), packed,
       );
+      this.forgetErased('tracks', userId, id);
       const { n } = this.database.get('SELECT COUNT(*) AS n FROM backup_tracks WHERE user_id = ?', userId)!;
       if (Number(n) > MAX_TRACKS) throw new BackupError('quota_exceeded', 'This account has too many tracks', 413);
       this.assertRoom(userId);
@@ -263,29 +284,42 @@ export class BackupStore {
     return this.database.all('SELECT id FROM backup_tracks WHERE user_id = ? AND deleted_at IS NULL ORDER BY started_at', userId).map((row) => String(row.id));
   }
 
-  private each(ids: { flights: string[]; tracks: string[] }, task: (table: string, id: string) => void): void {
+  private each(ids: { flights: string[]; tracks: string[] }, task: (kind: Kind, id: string) => void): void {
     this.database.transaction(() => {
-      for (const id of ids.flights) task('backup_flights', id);
-      for (const id of ids.tracks) task('backup_tracks', id);
+      for (const id of ids.flights) task('flights', id);
+      for (const id of ids.tracks) task('tracks', id);
     });
   }
 
   trash(userId: string, ids: { flights: string[]; tracks: string[] }): void {
-    this.each(ids, (table, id) => this.database.run(`UPDATE ${table} SET deleted_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NULL`, this.now(), userId, id));
+    this.each(ids, (kind, id) => this.database.run(`UPDATE backup_${kind} SET deleted_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NULL`, this.now(), userId, id));
   }
 
   restore(userId: string, ids: { flights: string[]; tracks: string[] }): void {
-    this.each(ids, (table, id) => this.database.run(`UPDATE ${table} SET deleted_at = NULL WHERE user_id = ? AND id = ?`, userId, id));
+    this.each(ids, (kind, id) => this.database.run(`UPDATE backup_${kind} SET deleted_at = NULL WHERE user_id = ? AND id = ?`, userId, id));
   }
 
   /** Only what is already in the trash can be erased for good. */
   erase(userId: string, ids: { flights: string[]; tracks: string[] }): void {
-    this.each(ids, (table, id) => this.database.run(`DELETE FROM ${table} WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`, userId, id));
+    this.each(ids, (kind, id) => this.eraseWhere(kind, 'user_id = ? AND id = ? AND deleted_at IS NOT NULL', userId, id));
+    // Enough to remember a lifetime of flights, and a bound for an account that would abuse it.
+    this.database.run(
+      `DELETE FROM backup_erased WHERE user_id = ?1 AND erased_at < (
+         SELECT erased_at FROM backup_erased WHERE user_id = ?1 ORDER BY erased_at DESC LIMIT 1 OFFSET ${MAX_FLIGHTS})`, userId);
   }
 
   purgeTrash(days: number): void {
     const before = this.now() - days * DAY;
-    this.database.run('DELETE FROM backup_flights WHERE deleted_at <= ?', before);
-    this.database.run('DELETE FROM backup_tracks WHERE deleted_at <= ?', before);
+    this.database.transaction(() => {
+      this.eraseWhere('flights', 'deleted_at <= ?', before);
+      this.eraseWhere('tracks', 'deleted_at <= ?', before);
+    });
+  }
+
+  private eraseWhere(kind: Kind, condition: string, ...values: (string | number)[]): void {
+    this.database.run(
+      `INSERT OR REPLACE INTO backup_erased (user_id, kind, id, revision, erased_at)
+       SELECT user_id, '${kind}', id, revision, ${Math.trunc(this.now())} FROM backup_${kind} WHERE ${condition}`, ...values);
+    this.database.run(`DELETE FROM backup_${kind} WHERE ${condition}`, ...values);
   }
 }

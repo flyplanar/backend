@@ -316,8 +316,7 @@ async function importLibrary(ctx: Context, userId: string, file: Record<string, 
   if (file.formatVersion !== EXPORT_FORMAT || !Array.isArray(file.flights) || !Array.isArray(file.tracks)) {
     throw new HttpError(400, 'invalid_import', 'Choose a data file exported by Planar');
   }
-  const { flights: savedFlights, tracks: savedTracks } = ctx.backup.manifest(userId);
-  const known = { flights: new Set(savedFlights.map((f) => f.id)), tracks: new Set(savedTracks.map((t) => t.id)) };
+  const known = ctx.backup.savedIds(userId);
   const revision = (value: unknown) => `import-${sha256(JSON.stringify(value)).slice(0, 40)}`;
 
   const flights = (file.flights as Record<string, unknown>[])

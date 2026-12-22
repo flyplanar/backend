@@ -69,7 +69,10 @@ at most, for instance a SHA-256 of what it sends). The app compares revisions an
 }
 ```
 
-`deleted: true` means the record is in the trash. Sending it again takes it out of the trash.
+`deleted: true` means the record was deleted from another phone or from the web interface: it is in the
+trash, or already erased. **Do not send it back while its revision is the one listed**, or a deletion would
+be undone by every phone that still holds the record. When the person has changed it since (another
+revision), send it: it leaves the trash.
 `quotaBytes` is `null` without a quota.
 
 ### `POST /v1/backup/flights`

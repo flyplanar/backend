@@ -30,7 +30,7 @@ const en = {
   tokenOnce: 'Copy this token now. It will not be shown again.', restoreTitle: 'Get your flights back on a phone', restoreBody: 'Connect the phone, then choose Restore my data in the app. Nothing on the phone is overwritten.',
   // Trash
   trashIntro: { one: 'Flights stay here for {n} day, then they are erased.', other: 'Flights stay here for {n} days, then they are erased.' }, trashEmpty: 'The trash is empty.', putBack: 'Put back', eraseNow: 'Erase', eraseAll: 'Empty the trash',
-  eraseTitle: { one: 'Erase {n} flight for good?', other: 'Erase {n} flights for good?' }, eraseBody: 'This cannot be undone. A phone that still has them can send them again.',
+  eraseTitle: { one: 'Erase {n} flight for good?', other: 'Erase {n} flights for good?' }, eraseBody: 'This cannot be undone here. A phone that still has them keeps them.',
   // Settings
   account: 'Account', general: 'General', signInSettings: 'Sign-in', flightData: 'Flight data', backup: 'Backup', people: 'People', activity: 'Activity',
   name: 'Name', changePassword: 'Change password', setPassword: 'Set a password', currentPassword: 'Current password', newPassword: 'New password', passwordChanged: 'Password changed. Other browsers were signed out.',
@@ -100,7 +100,7 @@ const fr: Dictionary = {
   tokenTitle: 'Connecter avec un jeton', tokenBody: 'Pour un téléphone qui ne peut pas passer par le navigateur. Crée un jeton et colle-le dans l’app.', tokenName: 'Nom du téléphone', createToken: 'Créer un jeton',
   tokenOnce: 'Copie ce jeton maintenant. Il ne sera plus affiché.', restoreTitle: 'Récupérer tes vols sur un téléphone', restoreBody: 'Connecte le téléphone, puis choisis Récupérer mes données dans l’app. Rien n’est écrasé sur le téléphone.',
   trashIntro: { one: 'Les vols restent ici {n} jour, puis sont effacés.', other: 'Les vols restent ici {n} jours, puis sont effacés.' }, trashEmpty: 'La corbeille est vide.', putBack: 'Remettre', eraseNow: 'Effacer', eraseAll: 'Vider la corbeille',
-  eraseTitle: { one: 'Effacer {n} vol pour de bon ?', other: 'Effacer {n} vols pour de bon ?' }, eraseBody: 'C’est définitif. Un téléphone qui les a encore peut les renvoyer.',
+  eraseTitle: { one: 'Effacer {n} vol pour de bon ?', other: 'Effacer {n} vols pour de bon ?' }, eraseBody: 'C’est définitif ici. Un téléphone qui les a encore les garde.',
   account: 'Compte', general: 'Général', signInSettings: 'Connexion', flightData: 'Données de vol', backup: 'Sauvegarde', people: 'Personnes', activity: 'Activité',
   name: 'Nom', changePassword: 'Changer le mot de passe', setPassword: 'Définir un mot de passe', currentPassword: 'Mot de passe actuel', newPassword: 'Nouveau mot de passe', passwordChanged: 'Mot de passe changé. Les autres navigateurs ont été déconnectés.',
   ssoLinked: 'Ton compte s’ouvre avec l’authentification unique.', ssoNotLinked: 'Relie ton compte pour te connecter sans mot de passe.', link: 'Relier', unlink: 'Délier', linked: 'Authentification unique reliée',

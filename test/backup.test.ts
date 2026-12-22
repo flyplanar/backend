@@ -73,6 +73,13 @@ test('deleted records wait in the trash, can come back, and are erased after the
     h.clock.now += 2 * DAY;
     h.ctx.backup.purgeTrash(30);
     assert.equal(h.ctx.database.all('SELECT id FROM backup_flights').length, 2);
+
+    // A phone that still holds the erased flight learns it was deleted, and can only bring it back on purpose.
+    const listed = async () => (await phone.send('GET', '/v1/backup/manifest')).json().flights.at(-1);
+    assert.deepEqual(await listed(), { id: 'flight-0003', revision: 'r-flight-0003', deleted: true });
+    assert.equal(h.ctx.database.all('SELECT * FROM backup_erased').some((row) => 'data' in row), false);
+    await phone.send('POST', '/v1/backup/flights', { items: [{ ...items[2]!, revision: 'edited' }] });
+    assert.deepEqual(await listed(), { id: 'flight-0003', revision: 'edited', deleted: false });
   } finally {
     await h.close();
   }

@@ -80,6 +80,15 @@ const MIGRATIONS: readonly string[] = [
      PRIMARY KEY (user_id, id)
    ) STRICT;
    CREATE INDEX backup_tracks_deleted ON backup_tracks (deleted_at) WHERE deleted_at IS NOT NULL;
+   -- Ids of erased records, so a phone that still holds one does not send it back.
+   CREATE TABLE backup_erased (
+     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL CHECK (kind IN ('flights', 'tracks')),
+     id TEXT NOT NULL,
+     revision TEXT NOT NULL,
+     erased_at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, kind, id)
+   ) STRICT, WITHOUT ROWID;
 
    CREATE TABLE status_cache (
      cache_key TEXT PRIMARY KEY,
