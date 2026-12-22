@@ -118,7 +118,7 @@ To go back to a snapshot, stop Planar, replace `planar.sqlite` with it, delete `
 
 Anyone can also download their own flights and tracks from **Settings, Account**, in the same file as the app's export.
 
-What Planar keeps about people, besides their flights: their email and name, the browsers and phones they use, and a journal of sign-ins and changes with the visitor's address, for six months or the last 2,000 events. The container's own log also shows those addresses; `compose.yaml` limits its size. Flight statuses are kept for 7 days without the name of who asked. Whoever runs an instance for other people is responsible for this data and should tell them.
+What Planar keeps about people, besides their flights: their email and name, the browsers and phones they use, and a journal of sign-ins and changes with the visitor's address, for six months or the last 2,000 events. The container's own log also shows those addresses; `compose.yaml` limits its size. Flight statuses are kept for 7 days without the name of who asked; the number of requests each person made per day, for 31 days. For each watched flight, Planar keeps its number, date, airports, last status and the phone's notification token, until a day after arrival at most. Whatever is erased stays in the daily copies until they are replaced: 3 days by default. Whoever runs an instance for other people is responsible for this data and should tell them.
 
 Forgotten password:
 

@@ -197,6 +197,10 @@ export class Accounts {
       if (user.role === 'admin' && !user.disabled && this.otherActiveAdmins(id) === 0) {
         throw new AccountError('last_admin', 'Keep at least one active administrator', 409);
       }
+      // The provider's monthly limit still needs the number of calls, not whose they were.
+      this.database.run(`INSERT INTO provider_usage (day, user_id, calls) SELECT day, '', calls FROM provider_usage WHERE user_id = ?
+        ON CONFLICT (day, user_id) DO UPDATE SET calls = calls + excluded.calls`, id);
+      this.database.run('DELETE FROM provider_usage WHERE user_id = ?', id);
       this.database.run('DELETE FROM users WHERE id = ?', id);
     });
   }

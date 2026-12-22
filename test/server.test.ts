@@ -79,6 +79,22 @@ test('identical requests share one provider call and people cannot use up the sh
   }
 });
 
+test('a removed account leaves the number of its requests, not whose they were', async () => {
+  const h = await withProvider();
+  try {
+    const bob = await h.member('bob@example.org');
+    const { id } = (await bob.get('/api/session')).json().user;
+    const now = h.clock.now;
+    h.ctx.flights.countProviderCall(now, id);
+    h.ctx.flights.countProviderCall(now, id);
+    assert.equal((await h.admin.delete(`/api/admin/users/${id}`)).statusCode < 300, true);
+    assert.equal(h.ctx.flights.providerCalls(now, id).month, 0);
+    assert.equal(h.ctx.flights.providerCalls(now).month, 2);
+  } finally {
+    await h.close();
+  }
+});
+
 test('watches belong to an account and stop with its phone', async () => {
   const h = await withProvider();
   try {

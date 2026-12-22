@@ -76,7 +76,8 @@ export class FlightStore {
     this.db.run('UPDATE watches SET snapshot_json = NULL, snapshot_at = NULL WHERE snapshot_at < ?', oldest);
     this.db.run('UPDATE watches SET notified_json = NULL, notified_at = NULL WHERE notified_at < ?', oldest);
     this.db.run('DELETE FROM watches WHERE expires_at <= ?', now);
-    this.db.run('DELETE FROM provider_usage WHERE day < ?', new Date(now - 400 * DAY).toISOString().slice(0, 10));
+    // Only the current month is ever counted.
+    this.db.run('DELETE FROM provider_usage WHERE day < ?', new Date(now - 31 * DAY).toISOString().slice(0, 10));
   }
 
   providerCalls(now: number, userId?: string): { today: number; month: number } {
