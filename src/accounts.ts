@@ -384,6 +384,12 @@ export class Accounts {
     console.log(JSON.stringify({ time: new Date(at).toISOString(), event: kind, ip: options.ip ?? '' }));
   }
 
+  /** Whether this account already signed in from this address, so others cannot lock its owner out. */
+  hasSignedInFrom(email: string, ip: string): boolean {
+    return this.database.get(
+      `SELECT 1 FROM events e JOIN users u ON u.id = e.user_id WHERE u.email = ? AND e.ip = ? AND e.kind IN ('login', 'setup') LIMIT 1`, email, ip) !== undefined;
+  }
+
   listEvents(limit = 200) {
     return this.database.all(
       'SELECT e.*, u.name FROM events e LEFT JOIN users u ON u.id = e.user_id ORDER BY e.id DESC LIMIT ?', limit,

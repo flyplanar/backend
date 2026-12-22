@@ -89,7 +89,8 @@ export function webRoutes(ctx: Context) {
       // Counted before the password is checked, so parallel guesses cannot slip through.
       enforce(ctx.limits.signInAddress, request.ip);
       enforce(ctx.limits.signInPair, pair);
-      enforce(ctx.limits.signInAccount, email);
+      // Slows down guesses spread over many addresses, without locking out the owner's usual one.
+      if (!ctx.accounts.hasSignedInFrom(email, request.ip)) enforce(ctx.limits.signInAccount, email);
       const user = await ctx.accounts.signInWithPassword(email, request.body.password);
       if (!user) {
         ctx.accounts.record('login_failed', { detail: email, ip: request.ip });

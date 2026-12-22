@@ -50,6 +50,24 @@ test('a wrong email and a wrong password look the same, and guesses are limited 
   }
 });
 
+test('guesses from many addresses are limited without locking out the owner', async () => {
+  const h = await startInstance();
+  try {
+    const from = (ip: string, password: string) => h.app.inject({
+      method: 'POST', url: '/api/login', remoteAddress: ip, payload: { email: 'admin@example.org', password },
+      headers: { host: 'planar.test', origin: 'https://planar.test', 'x-planar-web': '1' },
+    });
+    const codes = await Promise.all(Array.from({ length: 60 }, async (_, i) => (await from(`203.0.113.${i % 6}`, 'x')).statusCode));
+    assert.equal(codes.filter((code) => code === 401).length, 50);
+    assert.equal(codes.filter((code) => code === 429).length, 10);
+    // Even the right password is refused from a new address, but not from the one used at setup.
+    assert.equal((await from('198.51.100.7', PASSWORD)).statusCode, 429);
+    assert.equal((await from('127.0.0.1', PASSWORD)).statusCode, 200);
+  } finally {
+    await h.close();
+  }
+});
+
 test('changes from another site are refused', async () => {
   const h = await startInstance();
   try {
