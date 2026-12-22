@@ -1,9 +1,11 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { TLSSocket } from 'node:tls';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { type Role, type User } from '../accounts.ts';
-import { HttpError, type Context } from '../context.ts';
+import { enforce, HttpError, type Context } from '../context.ts';
 import { readableCode } from '../crypto.ts';
+import { checkHttps } from '../https.ts';
 import { providerHttpStatus } from '../flights/status-service.ts';
 import { listSnapshots } from '../maintenance.ts';
 import { OidcError, type OidcSettings } from '../oidc.ts';
@@ -31,6 +33,16 @@ function checkSignIn(ctx: Context, next: SettingValues, changed: SettingKey[], a
   }
   if (changed.some((key) => key === 'oidcIssuer' || key === 'oidcClientId')) {
     throw new SettingError('passwordLogin', 'must be on while the identity provider changes');
+  }
+}
+
+function checkAddress(ctx: Context, next: SettingValues, changed: SettingKey[], request: FastifyRequest): void {
+  if (changed.some((key) => key === 'publicUrl' || key.startsWith('https'))) checkHttps(next, ctx.now(), ctx.https.publicAuthority);
+  if (!changed.includes('httpsRedirect') || !next.httpsRedirect) return;
+  if (next.httpsMode === 'off') throw new SettingError('httpsRedirect', 'needs a certificate here');
+  // Whoever turns this on proves that the address opens: nobody can be sent to a page that does not.
+  if ((request.raw.socket as TLSSocket).encrypted !== true || `https://${request.headers.host}` !== next.publicUrl) {
+    throw new SettingError('httpsRedirect', 'must be turned on from the https address');
   }
 }
 
@@ -70,9 +82,21 @@ export function adminRoutes(ctx: Context) {
     app.patch<{ Body: Record<string, unknown> }>('/settings', { schema: { body: { type: 'object' } } }, async (request) => {
       const { next, changed } = ctx.settings.preview(request.body);
       checkSignIn(ctx, next, changed, request.user!);
+      checkAddress(ctx, next, changed, request);
       ctx.settings.update(request.body);
       if (changed.length) ctx.accounts.record('settings_changed', { userId: request.user!.id, detail: changed.join(', '), ip: request.ip });
       return { ...ctx.settings.describe(), redirectUri: ctx.oidc.redirectUri() };
+    });
+
+    app.get('/https', async () => ctx.https.state());
+
+    /** Asks for a certificate now, after a mistake was fixed. Limited like the authority itself does. */
+    app.post('/https/retry', async (request, reply) => {
+      if (ctx.settings.get('httpsMode') !== 'automatic') throw new HttpError(409, 'https_not_automatic', 'Automatic certificates are off');
+      enforce(ctx.limits.certificate, 'retry');
+      ctx.accounts.record('certificate_requested', { userId: request.user!.id, ip: request.ip });
+      void ctx.https.refresh(true);
+      return reply.code(202).send(ctx.https.state());
     });
 
     /** Checks unsaved values against the provider, so a mistake is found before anyone is locked out. */

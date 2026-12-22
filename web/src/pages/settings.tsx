@@ -4,7 +4,7 @@ import { api, ApiError, type User } from '../api.ts';
 import { ago, bytes, count, fill, language, moment, number, t } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { useShared } from '../store.ts';
-import { Button, Confirm, Copyable, Dialog, errorText, Failure, Field, Group, Loading, Notice, Select, Switch, useData, useTask } from '../ui.tsx';
+import { Button, Confirm, Copyable, Dialog, errorText, Failure, Field, Group, Loading, Notice, PemField, Select, Switch, useData, useTask } from '../ui.tsx';
 import { ImportButton } from './import.tsx';
 
 export function Settings({ path, query }: { path: string; query: URLSearchParams }) {
@@ -13,7 +13,7 @@ export function Settings({ path, query }: { path: string; query: URLSearchParams
   const pages = [
     ['/account', t.account, <Account query={query} />],
     ...(admin ? [
-      ['/settings/general', t.general, <General />], ['/settings/sign-in', t.signInSettings, <SignIn />], ['/settings/flight-data', t.flightData, <FlightData />],
+      ['/settings/general', t.general, <General />], ['/settings/https', t.https, <Https />], ['/settings/sign-in', t.signInSettings, <SignIn />], ['/settings/flight-data', t.flightData, <FlightData />],
       ['/settings/backup', t.backup, <Backup />], ['/settings/people', t.people, <People />], ['/settings/activity', t.activity, <Activity />],
     ] as const : []),
   ] as const;
@@ -171,12 +171,15 @@ function useSettings() {
       const saved = settings.data?.secrets[key];
       return <Field key={key} label={label} type={type} value={String(values[key] ?? '')} onInput={(v) => set(key, v)} autocomplete="off" placeholder={saved ? t.secretSaved : undefined} {...common(key, hint)} />;
     },
+    pem: (key: string, label: string, accept: string, hint?: ComponentChildren) => (
+      <PemField key={key} label={label} accept={accept} value={String(draft[key] ?? '')} onInput={(v) => set(key, v)} placeholder={settings.data?.secrets[key] ? t.secretSaved : undefined} {...common(key, hint)} />
+    ),
     integer: (key: string, label: string, hint?: ComponentChildren) => (
       <Field key={key} label={label} inputMode="numeric" value={String(values[key] ?? '')} onInput={(v) => set(key, /^\d+$/.test(v) ? Number(v) : v)} {...common(key, hint)} />
     ),
-    toggle: (key: string, label: string, hint?: ComponentChildren) => {
+    toggle: (key: string, label: string, hint?: ComponentChildren, unavailable = false) => {
       const { error, ...rest } = common(key, hint);
-      return <Switch key={key} label={label} checked={values[key] === true} onChange={(v) => set(key, v)} disabled={rest.disabled} hint={error ? <span class="wrong">{error}</span> : rest.hint} />;
+      return <Switch key={key} label={label} checked={values[key] === true} onChange={(v) => set(key, v)} disabled={rest.disabled || unavailable} hint={error ? <span class="wrong">{error}</span> : rest.hint} />;
     },
     choice: (key: string, label: string, options: { value: string; label: string }[]) => {
       const { error: _, ...rest } = common(key);
@@ -210,7 +213,7 @@ function General() {
   return (
     <Ready form={form}>{() => (
       <>
-        <Group>{form.text('instanceName', t.instanceName)}{form.text('publicUrl', t.publicUrl, t.publicUrlHint, 'url')}</Group>
+        <Group>{form.text('instanceName', t.instanceName)}</Group>
         {status.data ? (
           <dl class="facts">
             <div><dt>{t.version}</dt><dd>{status.data.version}</dd></div>
@@ -220,6 +223,76 @@ function General() {
         ) : null}
       </>
     )}</Ready>
+  );
+}
+
+interface HttpsState {
+  port: number; listening: boolean; busy: boolean; error: { code: string; message: string } | null; retryAt: number | null;
+  certificate: { names: string[]; issuer: string; expiresAt: number } | null;
+}
+
+function Https() {
+  const form = useSettings();
+  const state = useData(() => api<HttpsState>('GET', '/admin/https'), [form.data]);
+  const retry = useTask();
+  const busy = state.data?.busy ?? false;
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => void state.reload(), 2000);
+    return () => clearInterval(timer);
+  }, [busy, state.reload]);
+  return (
+    <Ready form={form}>{() => {
+      const mode = form.values.httpsMode;
+      const saved = form.data!.values;
+      const address = String(saved.publicUrl);
+      const { error, certificate } = state.data ?? {};
+      const active = saved.httpsMode !== 'off' && mode === saved.httpsMode ? state.data : null;
+      const here = location.protocol === 'https:' && location.origin === address;
+      return (
+        <>
+          <Group>
+            {form.text('publicUrl', t.publicUrl, t.publicUrlHint, 'url')}
+            {form.choice('httpsMode', t.httpsMode, [{ value: 'off', label: t.httpsOff }, { value: 'automatic', label: t.httpsAutomatic }, { value: 'own', label: t.httpsOwn }])}
+          </Group>
+          {mode === 'off' ? <p class="note">{t.httpsOffNote}</p> : null}
+          {mode === 'automatic' ? (
+            <Group title={t.httpsBefore} note={<>{t.httpsTerms} <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">letsencrypt.org</a></>}>
+              <div>{t.httpsNeedsDomain}</div>
+              <div>{t.httpsNeedsHttp}</div>
+              <div>{fill(t.httpsNeedsPort, { port: String(state.data?.port ?? 3443) })}</div>
+            </Group>
+          ) : null}
+          {mode === 'own' ? (
+            <Group note={fill(t.httpsNeedsPort, { port: String(state.data?.port ?? 3443) })}>
+              {form.pem('httpsCertificate', t.certificate, '.pem,.crt,.cer', t.certificateHint)}
+              {form.pem('httpsPrivateKey', t.privateKey, '.pem,.key', location.protocol === 'http:' && !/^(?:localhost|127\.)/.test(location.hostname) ? t.privateKeyPlain : t.privateKeyHint)}
+            </Group>
+          ) : null}
+          {active ? (
+            <Group title={t.httpsState}>
+              <div class="block">
+                {busy ? <Notice tone="info">{t.httpsBusy}</Notice>
+                  : error ? <Notice tone="wrong">{t.httpsErrors[error.code] ?? t.httpsErrors.https_failed} <small>{error.message}</small></Notice>
+                  : active.listening ? <Notice tone="good">{here ? t.httpsWorks : t.httpsReady}</Notice> : null}
+                {retry.error ? <Notice tone="wrong">{retry.error}</Notice> : null}
+                {error && !busy && active.retryAt ? <p class="hint">{fill(t.httpsRetryAt, { when: moment(active.retryAt) })}</p> : null}
+                {error && !busy && saved.httpsMode === 'automatic' ? <Button busy={retry.busy} onClick={() => void retry.run(() => api('POST', '/admin/https/retry', {})).then(() => state.reload())}>{t.retry}</Button> : null}
+                {active.listening && !here ? <a class="button plain" href={`${address}/settings/https`}>{fill(t.httpsOpen, { address: address.replace('https://', '') })}</a> : null}
+              </div>
+              {certificate ? (
+                <dl class="facts">
+                  <div><dt>{t.certificateFor}</dt><dd>{certificate.names.join(', ')}</dd></div>
+                  <div><dt>{t.certificateBy}</dt><dd>{certificate.issuer}</dd></div>
+                  <div><dt>{t.certificateUntil}</dt><dd class={certificate.expiresAt < Date.now() + 14 * 86_400_000 ? 'wrong' : undefined}>{new Date(certificate.expiresAt).toLocaleDateString(language, { dateStyle: 'medium' })}</dd></div>
+                </dl>
+              ) : null}
+              {form.toggle('httpsRedirect', t.httpsRedirect, here ? t.httpsRedirectHint : t.httpsRedirectLater, !here && saved.httpsRedirect !== true)}
+            </Group>
+          ) : null}
+        </>
+      );
+    }}</Ready>
   );
 }
 

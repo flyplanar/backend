@@ -57,12 +57,42 @@ test('guesses from many addresses are limited without locking out the owner', as
       method: 'POST', url: '/api/login', remoteAddress: ip, payload: { email: 'admin@example.org', password },
       headers: { host: 'planar.test', origin: 'https://planar.test', 'x-planar-web': '1' },
     });
-    const codes = await Promise.all(Array.from({ length: 60 }, async (_, i) => (await from(`203.0.113.${i % 6}`, 'x')).statusCode));
+    const codes: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      codes.push(...await Promise.all(Array.from({ length: 20 }, async (_, i) => (await from(`203.0.113.${i % 6}`, 'x')).statusCode)));
+    }
     assert.equal(codes.filter((code) => code === 401).length, 50);
     assert.equal(codes.filter((code) => code === 429).length, 10);
     // Even the right password is refused from a new address, but not from the one used at setup.
     assert.equal((await from('198.51.100.7', PASSWORD)).statusCode, 429);
     assert.equal((await from('127.0.0.1', PASSWORD)).statusCode, 200);
+  } finally {
+    await h.close();
+  }
+});
+
+test('wrong setup codes and a flood of strangers do not keep the owner out', async () => {
+  const h = await startInstance({ setup: false });
+  try {
+    const headers = { host: 'planar.test', origin: ORIGIN, 'x-planar-web': '1' };
+    const setup = (ip: string, code: string) => h.app.inject({
+      method: 'POST', url: '/api/setup', remoteAddress: ip, headers, payload: { code, email: 'admin@example.org', name: 'Admin', password: PASSWORD, publicUrl: ORIGIN },
+    });
+    const wrong = await Promise.all(Array.from({ length: 120 }, async () => (await setup('203.0.113.1', 'AAAA-BBBB-CCCC')).statusCode));
+    assert.equal(wrong.filter((code) => code === 403).length, 100);
+    assert.equal((await setup('198.51.100.7', 'TEST-CODE-1234')).statusCode, 200);
+
+    const login = (ip: string, email: string, password: string) => h.app.inject({ method: 'POST', url: '/api/login', remoteAddress: ip, headers, payload: { email, password } });
+    const flood = Array.from({ length: 80 }, (_, i) => login(`203.0.113.${i}`, `stranger${i}@example.org`, 'x'));
+    const started = performance.now();
+    const owner = await login('198.51.100.7', 'admin@example.org', PASSWORD);
+    const waited = performance.now() - started;
+    assert.equal(owner.statusCode, 200);
+    const strangers = await Promise.all(flood);
+    assert.ok(performance.now() - started > waited * 2, 'the owner goes first');
+    const refused = strangers.filter((r) => r.statusCode === 503);
+    assert.ok(refused.length >= 40);
+    assert.equal(refused[0]!.json().error, 'sign_in_busy');
   } finally {
     await h.close();
   }

@@ -26,12 +26,22 @@ export function readableCode(groups = 3): string {
 const SCRYPT = { N: 2 ** 15, r: 8, p: 3 } as const;
 const MAX_PARALLEL_HASHES = 2;
 let running = 0;
+const MAX_WAITING_HASHES = 30;
 const waiting: (() => void)[] = [];
 
-/** Password hashing is slow on purpose: a queue keeps a burst of sign-ins from exhausting memory. */
-async function derive(password: string, salt: Buffer, params: { N: number; r: number; p: number }, length: number): Promise<Buffer> {
-  if (running >= MAX_PARALLEL_HASHES) await new Promise<void>((next) => waiting.push(next));
-  else running += 1;
+export class BusyError extends Error {
+  override name = 'BusyError';
+}
+
+/**
+ * Password hashing is slow on purpose: a short queue keeps a burst of sign-ins from exhausting memory.
+ * `known` callers go first and are never turned away, so a flood of strangers does not keep people out.
+ */
+async function derive(password: string, salt: Buffer, params: { N: number; r: number; p: number }, length: number, known: boolean): Promise<Buffer> {
+  if (running >= MAX_PARALLEL_HASHES) {
+    if (!known && waiting.length >= MAX_WAITING_HASHES) throw new BusyError('Too many people are signing in, try again shortly');
+    await new Promise<void>((next) => (known ? waiting.unshift(next) : waiting.push(next)));
+  } else running += 1;
   try {
     return await new Promise<Buffer>((done, fail) => {
       scrypt(password.normalize('NFKC'), salt, length, { ...params, maxmem: 256 * params.N * params.r }, (error, key) =>
@@ -46,19 +56,19 @@ async function derive(password: string, salt: Buffer, params: { N: number; r: nu
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const key = await derive(password, salt, SCRYPT, 32);
+  const key = await derive(password, salt, SCRYPT, 32, true);
   return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64url'), key.toString('base64url')].join('$');
 }
 
 // Compared against when the account does not exist, so both cases take the same time.
 let decoy: Promise<string> | undefined;
 
-export async function verifyPassword(password: string, stored: string | null): Promise<boolean> {
+export async function verifyPassword(password: string, stored: string | null, known: boolean): Promise<boolean> {
   decoy ??= hashPassword(randomToken());
   const [scheme, N, r, p, salt, key] = (stored ?? (await decoy)).split('$');
   if (scheme !== 'scrypt' || !salt || !key) return false;
   const expected = Buffer.from(key, 'base64url');
-  const actual = await derive(password, Buffer.from(salt, 'base64url'), { N: Number(N), r: Number(r), p: Number(p) }, expected.length);
+  const actual = await derive(password, Buffer.from(salt, 'base64url'), { N: Number(N), r: Number(r), p: Number(p) }, expected.length, known);
   return timingSafeEqual(actual, expected) && stored !== null;
 }
 

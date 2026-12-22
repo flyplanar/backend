@@ -1,9 +1,14 @@
 import { resolve } from 'node:path';
+import { LETS_ENCRYPT } from './acme.ts';
 
 /** What must be known before the database opens. Everything else is a setting (see settings.ts). */
 export interface Config {
   host: string;
   port: number;
+  /** Only used when HTTPS is turned on in the settings. */
+  httpsPort: number;
+  /** Certificate authority for automatic HTTPS. */
+  acmeDirectory: string;
   dataDir: string;
   /** Fastify `trustProxy`: false, or the number of reverse proxies in front of the server. */
   trustProxy: false | number;
@@ -21,8 +26,16 @@ export interface Config {
 const flag = (value: string | undefined) => /^(1|true|yes)$/i.test(value?.trim() ?? '');
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const port = Number(env.PORT?.trim() || 3000);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PORT must be a valid TCP port');
+  const tcpPort = (name: string, fallback: number) => {
+    const port = Number(env[name]?.trim() || fallback);
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error(`${name} must be a valid TCP port`);
+    return port;
+  };
+  const port = tcpPort('PORT', 3000);
+  const httpsPort = tcpPort('HTTPS_PORT', 3443);
+  if (port === httpsPort) throw new Error('PORT and HTTPS_PORT must be different');
+  const acmeDirectory = env.PLANAR_ACME_DIRECTORY?.trim() || LETS_ENCRYPT;
+  if (!acmeDirectory.startsWith('https://') || !URL.canParse(acmeDirectory)) throw new Error('PLANAR_ACME_DIRECTORY must be an https:// address');
 
   const hops = Number(env.PLANAR_TRUST_PROXY?.trim() || 0);
   if (!Number.isInteger(hops) || hops < 0 || hops > 10) {
@@ -36,6 +49,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     host: env.HOST?.trim() || '0.0.0.0',
     port,
+    httpsPort,
+    acmeDirectory,
     dataDir: resolve(env.PLANAR_DATA_DIR?.trim() || './data'),
     trustProxy: hops === 0 ? false : hops,
     secretKey,

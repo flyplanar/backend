@@ -8,12 +8,21 @@ interface Definition {
   max?: number;
   choices?: readonly string[];
   maxLength?: number;
+  /** Text in PEM format: line breaks are kept. */
+  pem?: boolean;
 }
 
 /** Every setting of the instance. Each can be forced from the environment: publicUrl is PLANAR_PUBLIC_URL. */
 export const DEFINITIONS = {
   instanceName: { type: 'string', default: 'Planar', maxLength: 60 },
   publicUrl: { type: 'string', default: '', maxLength: 300 },
+
+  /** `off` leaves HTTPS to a reverse proxy. */
+  httpsMode: { type: 'choice', default: 'off', choices: ['off', 'automatic', 'own'] },
+  httpsCertificate: { type: 'secret', default: '', maxLength: 30_000, pem: true },
+  httpsPrivateKey: { type: 'secret', default: '', maxLength: 20_000, pem: true },
+  /** Sends plain HTTP visitors to publicUrl. */
+  httpsRedirect: { type: 'boolean', default: false },
 
   aerodataboxKey: { type: 'secret', default: '', maxLength: 300 },
   aerodataboxGateway: { type: 'choice', default: 'rapidapi', choices: ['rapidapi', 'apimarket', 'direct'] },
@@ -81,9 +90,10 @@ function validate(key: SettingKey, value: unknown): string | number | boolean {
       return value;
     default: {
       if (typeof value !== 'string') throw new SettingError(key, 'must be text');
-      const text = value.trim();
+      // One-line environment files write line breaks as \\n.
+      const text = definition.pem ? value.replace(/\r\n?|\\n/g, '\n').trim() : value.trim();
       if (text.length > definition.maxLength!) throw new SettingError(key, `must be ${definition.maxLength} characters or fewer`);
-      if (/[\u0000-\u001f\u007f]/.test(text)) throw new SettingError(key, 'contains invalid characters');
+      if (/[\u0000-\u001f\u007f]/.test(definition.pem ? text.replaceAll('\n', '') : text)) throw new SettingError(key, 'contains invalid characters');
       if (key === 'publicUrl' || key === 'oidcIssuer') return text && normaliseUrl(key, text);
       if (key === 'instanceName' && !text) throw new SettingError(key, 'is required');
       if (key === 'oidcScopes' && !text.split(/\s+/).includes('openid')) throw new SettingError(key, 'must include openid');

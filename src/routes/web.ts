@@ -44,7 +44,10 @@ export function webRoutes(ctx: Context) {
       const token = request.cookies[SESSION_COOKIE];
       request.sessionToken = token ?? null;
       request.user = token ? ctx.accounts.sessionUser(token) : null;
-      if (request.method === 'GET' || request.method === 'HEAD') return;
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        if (request.user) enforce(ctx.limits.read, request.user.id);
+        return;
+      }
       // Another site cannot add this header without a CORS approval, which is never given.
       if (request.headers['x-planar-web'] !== '1' || !isSameOrigin(ctx, request)) {
         throw new HttpError(403, 'cross_site', 'This request must come from the Planar web interface');
@@ -67,7 +70,7 @@ export function webRoutes(ctx: Context) {
       schema: body({ code: text(100), email: text(254), name: text(80), password: text(200), publicUrl: text(300) }),
     }, async (request, reply) => {
       enforce(ctx.limits.signInAddress, request.ip);
-      enforce(ctx.limits.signInAccount, 'setup');
+      // The code has 58 bits: a limit shared by everyone would only help someone keep the owner out.
       if (ctx.accounts.count() > 0) throw new AccountError('already_set_up', 'This instance is already set up', 409);
       const clean = (code: string) => code.toUpperCase().replace(/[\s-]/g, '');
       if (!safeEqual(clean(request.body.code), clean(ctx.setupCode))) throw new HttpError(403, 'wrong_setup_code', 'The setup code does not match the one in the server log');
@@ -90,8 +93,9 @@ export function webRoutes(ctx: Context) {
       enforce(ctx.limits.signInAddress, request.ip);
       enforce(ctx.limits.signInPair, pair);
       // Slows down guesses spread over many addresses, without locking out the owner's usual one.
-      if (!ctx.accounts.hasSignedInFrom(email, request.ip)) enforce(ctx.limits.signInAccount, email);
-      const user = await ctx.accounts.signInWithPassword(email, request.body.password);
+      const known = ctx.accounts.hasSignedInFrom(email, request.ip);
+      if (!known) enforce(ctx.limits.signInAccount, email);
+      const user = await ctx.accounts.signInWithPassword(email, request.body.password, known);
       if (!user) {
         ctx.accounts.record('login_failed', { detail: email, ip: request.ip });
         throw new HttpError(401, 'wrong_credentials', 'Wrong email or password');

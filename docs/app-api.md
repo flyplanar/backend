@@ -2,7 +2,8 @@
 
 What the Planar app calls. Every route below `/v1` except `GET /v1/instance` and `POST /v1/auth/token`
 needs `Authorization: Bearer <device token>`. Each phone has its own token, listed and revocable in the
-web interface. Errors are `{ "error": "<code>", "message": "<English text>" }`.
+web interface. It does not expire: it works until the person disconnects the phone or loses the account.
+Errors are `{ "error": "<code>", "message": "<English text>" }`.
 
 ## Discover the instance
 
@@ -47,6 +48,9 @@ instance hands the app a one-time code. This is the OAuth 2.0 authorization code
    ```
 
    A code works once and for 2 minutes. A wrong, used or expired code answers `400 invalid_grant`.
+
+The app needs nothing from OpenID Connect: no client ID, no issuer, no library. When the instance uses single
+sign-on, the page above takes care of it, and the app gets the same code and the same permanent token.
 
 `GET /v1/me` answers `{ "device": {…}, "user": {…} }`, or `401` when the token was revoked.
 
@@ -117,7 +121,8 @@ that is when the backup is needed.
 - `GET /v1/backup/tracks/{id}` answers the body that was sent with `PUT`, plus `id`.
 
 Backup routes accept 600 requests per minute and per device; the others 60. Beyond that the answer is
-`429 rate_limited` with `Retry-After`.
+`429 rate_limited` with `Retry-After`. Large transfers share a fixed amount of memory: `503 busy` with
+`Retry-After` means trying again shortly. `503 backup_disabled` means the administrator turned backup off.
 
 ## Flight status and watches
 

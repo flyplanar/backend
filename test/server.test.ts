@@ -173,16 +173,20 @@ test('parallel large uploads share a fixed amount of memory, given back when a c
     const { token } = await h.phone(h.admin);
     await h.app.listen({ host: '127.0.0.1', port: 0 });
     const { port } = h.app.server.address() as AddressInfo;
-    const upload = () => new Promise<{ first: string; end: () => void }>((ready) => {
+    const other = await h.phone(await h.member('bob@example.org'));
+    const upload = (bearer = token) => new Promise<{ first: string; end: () => void }>((ready) => {
       const socket = connect(port, '127.0.0.1');
       socket.on('error', () => {});
       const waiting = setTimeout(() => ready({ first: '', end: () => socket.destroy() }), 400);
       socket.once('data', (data) => { clearTimeout(waiting); ready({ first: String(data).split('\r\n')[0]!, end: () => socket.destroy() }); });
-      socket.write(`PUT /v1/backup/tracks/track-0001 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${32 * 1024 * 1024}\r\n\r\n{`);
+      socket.write(`PUT /v1/backup/tracks/track-0001 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${bearer}\r\nContent-Type: application/json\r\nContent-Length: ${32 * 1024 * 1024}\r\n\r\n{`);
     });
-    const uploads = await Promise.all(Array.from({ length: 9 }, upload));
-    assert.equal(uploads.filter((u) => u.first === '').length, 6);
-    assert.equal(uploads.filter((u) => u.first.includes('503')).length, 3);
+    // One account takes half of the room at most, so the others can still back up.
+    const uploads = await Promise.all(Array.from({ length: 5 }, () => upload()));
+    assert.equal(uploads.filter((u) => u.first === '').length, 3);
+    assert.equal(uploads.filter((u) => u.first.includes('503')).length, 2);
+    uploads.push(await upload(other.token));
+    assert.equal(uploads.at(-1)!.first, '');
     for (const { end } of uploads) end();
     await new Promise((resolve) => setTimeout(resolve, 100));
     const again = await upload();

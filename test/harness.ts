@@ -1,3 +1,4 @@
+import { LETS_ENCRYPT, type issueCertificate } from '../src/acme.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +12,7 @@ export const ORIGIN = 'https://planar.test';
 export const PASSWORD = 'correct horse battery';
 
 export const testConfig: Config = {
-  host: '127.0.0.1', port: 3000, dataDir: '/nonexistent', trustProxy: false, secretKey: null, setupCode: 'TEST-CODE-1234',
+  host: '127.0.0.1', port: 3000, httpsPort: 3443, acmeDirectory: LETS_ENCRYPT, dataDir: '/nonexistent', trustProxy: false, secretKey: null, setupCode: 'TEST-CODE-1234',
   forcePasswordLogin: false, oidcAllowHttp: true, webDir: '/nonexistent',
 };
 
@@ -44,11 +45,12 @@ export class Browser {
   delete = (url: string) => this.send('DELETE', url);
 }
 
-export async function startInstance(options: { config?: Partial<Config>; env?: NodeJS.ProcessEnv; setup?: boolean } = {}) {
+export async function startInstance(options: { config?: Partial<Config>; env?: NodeJS.ProcessEnv; setup?: boolean; issueCertificate?: typeof issueCertificate } = {}) {
   const clock = { now: Date.parse('2026-12-22T12:00:00Z') };
   const network = new FakeNetwork();
   const { app, ctx } = await buildServer({
     config: { ...testConfig, ...options.config }, env: options.env, inMemory: true, fetcher: network.fetch, now: () => clock.now,
+    issueCertificate: options.issueCertificate,
   });
   const browser = () => new Browser((request) => app.inject(request));
   const admin = browser();

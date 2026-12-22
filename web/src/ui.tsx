@@ -41,6 +41,31 @@ export function Field({ label, value, onInput, hint, error, ...input }: FieldPro
   );
 }
 
+/** A certificate or a key: pasted, or read from a file. */
+export function PemField({ label, value, onInput, accept, hint, error, placeholder, disabled }: {
+  label: string; value: string; onInput: (value: string) => void; accept: string; hint?: ComponentChildren; error?: string | null; placeholder?: string; disabled?: boolean;
+}) {
+  const id = useId();
+  const file = useRef<HTMLInputElement>(null);
+  return (
+    <div class="field">
+      <div class="line">
+        <label for={id}>{label}</label>
+        <Button disabled={disabled} onClick={() => file.current?.click()}>{t.chooseFile}</Button>
+      </div>
+      <textarea id={id} rows={value ? 6 : 2} value={value} disabled={disabled} placeholder={placeholder} spellcheck={false} autocomplete="off" autocapitalize="off"
+        aria-invalid={error ? true : undefined} aria-describedby={hint || error ? `${id}-hint` : undefined} onInput={(e) => onInput(e.currentTarget.value)} />
+      <input ref={file} type="file" accept={accept} hidden onChange={(e) => {
+        const chosen = e.currentTarget.files?.[0];
+        e.currentTarget.value = '';
+        // Certificates weigh a few kilobytes: anything bigger was picked by mistake.
+        if (chosen) void chosen.slice(0, 40_000).text().then(onInput);
+      }} />
+      {error || hint ? <p id={`${id}-hint`} class={error ? 'hint wrong' : 'hint'}>{error ?? hint}</p> : null}
+    </div>
+  );
+}
+
 export function Select<T extends string>({ label, value, options, onChange, disabled, hint }: {
   label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void; disabled?: boolean; hint?: ComponentChildren;
 }) {

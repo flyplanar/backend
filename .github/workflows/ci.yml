@@ -27,7 +27,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Start Pebble, the test server of Let's Encrypt
+        run: |
+          docker run -d --name dns --network host ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c -defaultIPv6 "" -defaultIPv4 127.0.0.1
+          docker run -d --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=30 ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef -config /test/config/pebble-config.json -dnsserver 127.0.0.1:8053
+          docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.pem"
       - run: npm test
+        env:
+          PEBBLE_HTTP_PORT: 5002
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/pebble.pem
       - run: npm audit --omit=dev
 
   image:

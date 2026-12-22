@@ -200,9 +200,9 @@ export class Accounts {
   }
 
   /** Null for a wrong email, a wrong password or a disabled account, without telling which. */
-  async signInWithPassword(emailInput: string, password: string): Promise<User | null> {
+  async signInWithPassword(emailInput: string, password: string, known: boolean): Promise<User | null> {
     const user = this.findByEmail(emailInput.trim().toLowerCase());
-    const valid = await verifyPassword(password, user?.passwordHash ?? null);
+    const valid = await verifyPassword(password, user?.passwordHash ?? null, known);
     return user && valid && !user.disabled ? this.find(user.id) : null;
   }
 
@@ -217,7 +217,7 @@ export class Accounts {
 
   async passwordMatches(id: string, password: string): Promise<boolean> {
     const row = this.database.get('SELECT password_hash FROM users WHERE id = ?', id);
-    return verifyPassword(password, (row?.password_hash as string | null | undefined) ?? null);
+    return verifyPassword(password, (row?.password_hash as string | null | undefined) ?? null, true);
   }
 
   /**

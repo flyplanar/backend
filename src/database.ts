@@ -130,6 +130,18 @@ const MIGRATIONS: readonly string[] = [
    CREATE INDEX watches_next_check_at ON watches (next_check_at);
    CREATE INDEX watches_push_token ON watches (expo_push_token);
    CREATE INDEX watches_expires_at ON watches (expires_at);`,
+
+  // Automatic HTTPS certificates. Private keys are sealed.
+  `CREATE TABLE certificates (
+     domain TEXT NOT NULL,
+     directory TEXT NOT NULL,
+     certificate TEXT,
+     private_key TEXT,
+     failures INTEGER NOT NULL DEFAULT 0,
+     retry_at INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (domain, directory)
+   ) STRICT;
+   CREATE TABLE acme_accounts (directory TEXT PRIMARY KEY, private_key TEXT NOT NULL) STRICT;`,
 ];
 
 /** Thin layer over node:sqlite: prepared statement cache, migrations and nested-safe transactions. */

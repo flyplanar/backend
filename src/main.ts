@@ -20,6 +20,8 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   console.log(`Planar ${ctx.version} is listening on port ${config.port}`);
+  // Not awaited: getting a certificate takes a while and must not delay anything.
+  void ctx.https.start(app.routing);
   if (ctx.accounts.count() === 0) {
     console.log(`\n  Open Planar in a browser to create the administrator account.\n  Setup code: ${ctx.setupCode}\n`);
   }

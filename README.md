@@ -31,7 +31,9 @@ Then, in the Planar app: **Settings**, **My instance**, and enter the address.
 
 ### HTTPS
 
-The app only accepts HTTPS. Any reverse proxy works; with [Caddy](https://caddyserver.com) on the same machine this is all there is to write:
+The app only accepts HTTPS. There are two ways to get it.
+
+**With a reverse proxy.** Any of them works; with [Caddy](https://caddyserver.com) on the same machine this is all there is to write:
 
 ```caddyfile
 planar.example.org {
@@ -40,6 +42,13 @@ planar.example.org {
 ```
 
 `PLANAR_TRUST_PROXY` in `compose.yaml` is the **number of proxies** in front of Planar. It tells Planar where the visitor's real address is, which sign-in limits depend on. Do not count more proxies than there are.
+
+**Without one.** Planar can hold the certificate itself. In `compose.yaml`, publish ports 80 and 443 as the comments show and set `PLANAR_TRUST_PROXY` to `0`. Then, in **Settings, Address and HTTPS**, enter your `https://` address and choose:
+
+- **an automatic certificate** from Let's Encrypt, renewed on its own. It needs a public domain name that leads to your server, with port 80 open;
+- **your own certificate**, pasted or read from a file. Phones must trust whoever issued it.
+
+HTTP keeps working next to HTTPS until you turn on **Always use HTTPS**, which can only be done from the https address: you cannot lock yourself out. If the certificate ever expires, HTTP opens again. The HTTPS port is for visitors, not for a proxy: it ignores `X-Forwarded-For`.
 
 A track upload can weigh a few megabytes: if your proxy limits request sizes (nginx does, at 1 MB), allow 64 MB.
 
@@ -71,6 +80,9 @@ Everything is in the web interface. You can also fix any setting from the enviro
 | Variable | Default | |
 | --- | --- | --- |
 | `PLANAR_PUBLIC_URL` | asked at setup | Address people use |
+| `PLANAR_HTTPS_MODE` | `off` | `off`, `automatic` or `own` |
+| `PLANAR_HTTPS_CERTIFICATE`, `PLANAR_HTTPS_PRIVATE_KEY` | | PEM text for `own`, with `\n` for line breaks |
+| `PLANAR_HTTPS_REDIRECT` | `false` | Sends HTTP visitors to the public address |
 | `PLANAR_AERODATABOX_KEY` | | Flight data key |
 | `PLANAR_AERODATABOX_GATEWAY` | `rapidapi` | `rapidapi`, `apimarket` or `direct` |
 | `PLANAR_PROVIDER_MONTHLY_CALLS` | `200` | For the whole instance, 0 for no limit |
@@ -90,7 +102,8 @@ These exist only in the environment:
 | `PLANAR_SECRET_KEY` | a file in `/data` | 32 characters or more, encrypts the stored secrets |
 | `PLANAR_SETUP_CODE` | random | Fixed setup code |
 | `PLANAR_FORCE_PASSWORD_LOGIN` | `false` | Way back in without single sign-on |
-| `PORT` | `3000` | |
+| `PLANAR_ACME_DIRECTORY` | Let's Encrypt | Another certificate authority, such as a private step-ca. Add its root with `NODE_EXTRA_CA_CERTS` |
+| `PORT`, `HTTPS_PORT` | `3000`, `3443` | |
 
 ## Look after your data
 

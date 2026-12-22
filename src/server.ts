@@ -4,12 +4,14 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { issueCertificate } from './acme.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { BackupError, BackupStore } from './backup.ts';
 import type { Config } from './config.ts';
 import { HttpError, type Context } from './context.ts';
-import { loadMasterKey, readableCode, SecretBox } from './crypto.ts';
+import { BusyError, loadMasterKey, readableCode, SecretBox } from './crypto.ts';
 import { Database } from './database.ts';
+import { HttpsService } from './https.ts';
 import { FlightStatusService } from './flights/status-service.ts';
 import { FlightStore } from './flights/store.ts';
 import { WatchService } from './flights/watches.ts';
@@ -32,6 +34,8 @@ export interface ServerOptions {
   now?: () => number;
   /** Runs flight watches, clean-up and daily snapshots. */
   background?: boolean;
+  /** Tests only: replaces the certificate authority. */
+  issueCertificate?: typeof issueCertificate;
 }
 
 export async function buildServer(options: ServerOptions): Promise<{ app: FastifyInstance; ctx: Context }> {
@@ -68,6 +72,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     accounts,
     backup: new BackupStore(database, () => settings.get('backupQuotaMb') * 1024 * 1024 || null, now),
     oidc: new OidcService(settings, box, { allowHttp: config.oidcAllowHttp, now }),
+    https: new HttpsService(settings, database, box, config, now, options.issueCertificate),
     flights,
     status,
     watches,
@@ -78,6 +83,8 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
       api: new RateLimiter(60, MINUTE, now),
       backup: new RateLimiter(600, MINUTE, now),
       web: new RateLimiter(300, MINUTE, now),
+      read: new RateLimiter(600, MINUTE, now),
+      certificate: new RateLimiter(4, 60 * MINUTE, now),
       signInPair: new RateLimiter(10, quarter, now),
       signInAccount: new RateLimiter(50, quarter, now),
       signInAddress: new RateLimiter(100, quarter, now),
@@ -115,6 +122,11 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
       code = 'invalid_setting';
       message = error.message;
       extra.setting = error.key;
+    } else if (error instanceof BusyError) {
+      statusCode = 503;
+      code = 'sign_in_busy';
+      ({ message } = error);
+      reply.header('Retry-After', '5');
     } else if (error instanceof OidcError) {
       statusCode = 502;
       ({ code, message } = error);
@@ -130,6 +142,14 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     return reply.code(statusCode).type('application/json').send({ error: code, message, ...extra });
   });
 
+  // Never while HTTPS does not work: people would be sent to a page that cannot open.
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.protocol === 'https' || !settings.get('httpsRedirect') || !ctx.https.ready) return;
+    if (request.url === '/health' || request.url.startsWith('/.well-known/acme-challenge/')) return;
+    if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(403, 'https_required', 'Use the https:// address of this instance');
+    return reply.redirect(`${settings.get('publicUrl')}${request.url.startsWith('/') ? request.url : '/'}`, 307);
+  });
+
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
@@ -139,7 +159,9 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     reply.header('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
     reply.header('Content-Security-Policy',
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-    if (settings.get('publicUrl').startsWith('https:')) reply.header('Strict-Transport-Security', 'max-age=31536000');
+    // Browsers remember this for a year: only once HTTPS is the way in for everyone.
+    const strict = settings.get('httpsMode') === 'off' ? settings.get('publicUrl').startsWith('https:') : settings.get('httpsRedirect') && ctx.https.ready;
+    if (strict) reply.header('Strict-Transport-Security', 'max-age=31536000');
     if (!request.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
     return payload;
   });
@@ -160,6 +182,11 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
   app.get('/health', async () => {
     database.get('SELECT 1');
     return { status: 'ok' };
+  });
+  app.get<{ Params: { token: string } }>('/.well-known/acme-challenge/:token', { schema: { hide: true } }, async (request, reply) => {
+    const answer = ctx.https.challenge(request.params.token);
+    if (!answer) throw new HttpError(404, 'not_found', 'There is nothing at this address');
+    return reply.type('text/plain').send(answer);
   });
   await app.register(appRoutes(ctx), { prefix: '/v1' });
   await app.register(webRoutes(ctx), { prefix: '/api' });
@@ -195,6 +222,8 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     }, 60 * MINUTE);
     timer.unref();
   });
+  // Before the listeners stop: open HTTPS connections must not hold the shutdown.
+  app.addHook('preClose', async () => ctx.https.stop());
   app.addHook('onClose', async () => {
     if (timer) clearInterval(timer);
     await watches.stop();

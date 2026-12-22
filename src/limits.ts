@@ -53,22 +53,29 @@ export class RateLimiter {
   }
 }
 
-/** Memory shared by large transfers, so parallel ones cannot exhaust the server. */
+/** Memory shared by large transfers, so parallel ones cannot exhaust the server. One account gets half of it at most. */
 export class TransferBudget {
   private readonly max: number;
   private used = 0;
+  private readonly owners = new Map<string, number>();
   constructor(max: number) {
     this.max = max;
   }
 
   /** Reserves room and returns how to give it back, or null when there is none left. */
-  reserve(bytes: number): (() => void) | null {
-    if (this.used > 0 && this.used + bytes > this.max) return null;
+  reserve(owner: string, bytes: number): (() => void) | null {
+    const own = this.owners.get(owner) ?? 0;
+    if (this.used + bytes > this.max || own + bytes > this.max / 2) return null;
     this.used += bytes;
+    this.owners.set(owner, own + bytes);
     let held = true;
     return () => {
-      if (held) this.used -= bytes;
+      if (!held) return;
       held = false;
+      this.used -= bytes;
+      const left = this.owners.get(owner)! - bytes;
+      if (left > 0) this.owners.set(owner, left);
+      else this.owners.delete(owner);
     };
   }
 }
