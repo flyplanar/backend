@@ -117,7 +117,7 @@ export async function startProvider() {
       const json = (body: unknown, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
       if (url.pathname === '/.well-known/openid-configuration') {
         return json({
-          issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+          issuer, authorization_endpoint: process.env.TEST_AUTHORIZE ?? `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
           userinfo_endpoint: `${issuer}/userinfo`, response_types_supported: ['code'], subject_types_supported: ['public'],
           id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'],
         });

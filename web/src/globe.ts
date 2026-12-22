@@ -304,12 +304,14 @@ export class Globe {
 
     const active = this.selected;
     const lines = (planned: boolean) => {
-      c.beginPath();
-      for (const { route, path: points } of this.routes) if (route.id !== active && route.planned === planned) path({ type: 'LineString', coordinates: points });
       c.strokeStyle = color('--route');
-      c.globalAlpha = active ? 0.28 : 0.85;
+      // Lighter when there are hundreds, so the coastlines stay readable.
+      c.globalAlpha = active ? 0.28 : Math.max(0.35, Math.min(0.85, 8 / Math.sqrt(this.routes.length)));
       c.lineWidth = 1.5;
       c.setLineDash(planned ? [2, 5] : []);
+      // A single stroke for all of them: one each takes a second with 1,500 flights.
+      c.beginPath();
+      for (const { route, path: points } of this.routes) if (route.id !== active && route.planned === planned) path({ type: 'LineString', coordinates: points });
       c.stroke();
       c.setLineDash([]);
       c.globalAlpha = 1;
