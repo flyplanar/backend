@@ -1,5 +1,7 @@
 import { useRef, useState } from 'preact/hooks';
-import { api, ApiError } from '../api.ts';
+import { api, type FlightData } from '../api.ts';
+import airportsUrl from '../airports.json?url';
+import { readImportFile, type AirportFile } from '../flight-import.ts';
 import { fill, number, t } from '../i18n.ts';
 import { useShared } from '../store.ts';
 import { Button, errorText } from '../ui.tsx';
@@ -7,18 +9,19 @@ import { Button, errorText } from '../ui.tsx';
 interface Counts { flights: number; tracks: number; skipped: number }
 const PIECE = 12 * 1024 * 1024;
 
+/** Only downloaded to read the file of another app. */
+async function loadAirports(): Promise<AirportFile> {
+  const response = await fetch(airportsUrl);
+  if (!response.ok) throw new Error(`airports: ${response.status}`);
+  return response.json();
+}
+
 /** Sends a data file in pieces: years of tracks do not fit in one request. */
-async function sendFile(file: File): Promise<Counts> {
-  let data: { formatVersion?: unknown; flights?: unknown; tracks?: unknown };
-  try {
-    data = JSON.parse(await file.text());
-  } catch {
-    throw new ApiError(400, 'invalid_import', '');
-  }
-  if (!data || !Array.isArray(data.flights) || !Array.isArray(data.tracks)) throw new ApiError(400, 'invalid_import', '');
+async function sendFile(file: File, existing: FlightData[]): Promise<Counts> {
+  const data = await readImportFile(file, loadAirports, existing);
   const total: Counts = { flights: 0, tracks: 0, skipped: 0 };
   const send = async (flights: string[], tracks: string[]) => {
-    const body = `{"formatVersion":${JSON.stringify(data.formatVersion ?? null)},"flights":[${flights.join()}],"tracks":[${tracks.join()}]}`;
+    const body = `{"formatVersion":${JSON.stringify(data.formatVersion)},"flights":[${flights.join()}],"tracks":[${tracks.join()}]}`;
     const saved = await api<Counts>('POST', '/import', body);
     for (const key of ['flights', 'tracks', 'skipped'] as const) total[key] += saved[key];
   };
@@ -30,7 +33,7 @@ async function sendFile(file: File): Promise<Counts> {
       piece = [];
       size = 0;
     };
-    for (const record of data[kind] as unknown[]) {
+    for (const record of data[kind]) {
       const text = JSON.stringify(record);
       if (size + text.length > PIECE) await flush();
       piece.push(text);
@@ -38,18 +41,20 @@ async function sendFile(file: File): Promise<Counts> {
     }
     await flush();
   }
+  total.skipped += data.skipped;
   return total;
 }
 
 export function ImportButton() {
-  const { reloadLibrary, tell } = useShared();
+  const { library, reloadLibrary, tell } = useShared();
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const read = async (file: File) => {
     setBusy(true);
     try {
-      const result = await sendFile(file);
-      tell(fill(t.importDone, { flights: number(result.flights), tracks: number(result.tracks), skipped: number(result.skipped) }));
+      const result = await sendFile(file, library.flights.map(({ data }) => data));
+      const done = fill(t.importDone, { flights: number(result.flights), tracks: number(result.tracks) });
+      tell(result.skipped ? `${done} ${fill(t.importSkipped, { skipped: number(result.skipped) })}` : done);
     } catch (error) {
       tell(errorText(error));
     } finally {
@@ -60,7 +65,7 @@ export function ImportButton() {
   };
   return (
     <>
-      <input ref={input} type="file" accept="application/json,.json" hidden onChange={(e) => {
+      <input ref={input} type="file" accept="application/json,.json,text/csv,.csv,text/plain,.txt" hidden onChange={(e) => {
         const file = e.currentTarget.files?.[0];
         e.currentTarget.value = '';
         if (file) void read(file);
