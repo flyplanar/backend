@@ -39,6 +39,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      artifact-metadata: write
     env:
       IMAGE: ghcr.io/planarair/backend
     steps:
