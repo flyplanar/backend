@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!LICENSE
+!src
+!web
+web/dist
+**/.DS_Store

@@ -1,0 +1,23 @@
+services:
+  planar:
+    image: ghcr.io/planarair/backend:1
+    container_name: planar
+    restart: unless-stopped
+    ports:
+      # Only this machine can reach it: put an HTTPS reverse proxy in front.
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Number of reverse proxies in front of Planar. Set it to 0 without one.
+      PLANAR_TRUST_PROXY: "1"
+    volumes:
+      - planar-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  planar-data:
