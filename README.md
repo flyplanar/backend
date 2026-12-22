@@ -41,7 +41,7 @@ planar.example.org {
 
 `PLANAR_TRUST_PROXY` in `compose.yaml` is the **number of proxies** in front of Planar. It tells Planar where the visitor's real address is, which sign-in limits depend on. Do not count more proxies than there are.
 
-A track upload can weigh a few megabytes: if your proxy limits request sizes (nginx does, at 1 MB), allow 32 MB, or 128 MB to import large files.
+A track upload can weigh a few megabytes: if your proxy limits request sizes (nginx does, at 1 MB), allow 64 MB.
 
 ## Single sign-on
 

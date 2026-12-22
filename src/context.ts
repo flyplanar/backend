@@ -6,7 +6,7 @@ import type { Database } from './database.ts';
 import type { FlightStatusService } from './flights/status-service.ts';
 import type { FlightStore } from './flights/store.ts';
 import type { WatchService } from './flights/watches.ts';
-import type { RateLimiter } from './limits.ts';
+import type { RateLimiter, TransferBudget } from './limits.ts';
 import type { OidcService } from './oidc.ts';
 import type { Settings } from './settings.ts';
 
@@ -24,6 +24,7 @@ export interface Context {
   watches: WatchService;
   setupCode: string;
   now: () => number;
+  transfers: TransferBudget;
   limits: Record<'api' | 'backup' | 'signInAccount' | 'signInPair' | 'signInAddress' | 'web', RateLimiter>;
 }
 
@@ -52,6 +53,18 @@ export function enforce(limiter: RateLimiter, key: string): void {
   const wait = limiter.take(key);
   if (wait) throw new HttpError(429, 'rate_limited', 'Too many requests, try again shortly', wait);
 }
+
+/** What reading one long track takes, more or less. */
+export const TRACK_READ = 16 * 1024 * 1024;
+
+/** `onRequest` hook of large transfers. The declared size counts, or the most the route accepts. */
+export const reserveTransfer = (ctx: Context, most: number) => async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  const declared = request.method === 'GET' ? most : Number(request.headers['content-length'] ?? most);
+  const release = ctx.transfers.reserve(Number.isSafeInteger(declared) && declared >= 0 ? Math.min(declared, most) : most);
+  if (!release) throw new HttpError(503, 'busy', 'Too many large transfers at once, try again shortly', 5);
+  // Emitted when the answer is sent and also when the client goes away.
+  reply.raw.once('close', release);
+};
 
 export const SESSION_COOKIE = 'planar_session';
 export const OIDC_COOKIE = 'planar_oidc';

@@ -2,13 +2,13 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AccountError, SESSION_MAX_MS, type User } from '../accounts.ts';
 import { checkFlight, checkTrack, type FlightData, type Points } from '../backup.ts';
-import { enforce, HttpError, OIDC_COOKIE, SESSION_COOKIE, setCookie, type Context } from '../context.ts';
+import { enforce, HttpError, OIDC_COOKIE, reserveTransfer, TRACK_READ, SESSION_COOKIE, setCookie, type Context } from '../context.ts';
 import { safeEqual, sha256 } from '../crypto.ts';
 import { OidcError, safeReturnPath } from '../oidc.ts';
 import { adminRoutes } from './admin.ts';
 import { APP_REDIRECT } from './app.ts';
 
-const IMPORT_LIMIT = 128 * 1024 * 1024;
+const IMPORT_LIMIT = 64 * 1024 * 1024;
 const EXPORT_FORMAT = 1;
 
 const text = (maxLength: number, minLength = 1) => ({ type: 'string', minLength, maxLength }) as const;
@@ -247,7 +247,7 @@ function libraryRoutes(ctx: Context) {
       backupEnabled: ctx.settings.get('backupEnabled'),
     }));
 
-    app.get<{ Params: { id: string } }>('/tracks/:id', async (request) => {
+    app.get<{ Params: { id: string } }>('/tracks/:id', { onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request) => {
       const track = await ctx.backup.track(request.user!.id, request.params.id);
       if (!track) throw new HttpError(404, 'track_not_found', 'This track is not saved here');
       return track;
@@ -268,14 +268,14 @@ function libraryRoutes(ctx: Context) {
     });
 
     /** Same file as "Export my data" in the app, so either one can be read back here. */
-    app.get('/export', async (request, reply) => {
+    app.get('/export', { onRequest: reserveTransfer(ctx, TRACK_READ) }, async (request, reply) => {
       const date = new Date(ctx.now()).toISOString();
       reply.header('Content-Type', 'application/json; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename="planar-${date.slice(0, 10)}.json"`);
       return reply.send(Readable.from(exportLibrary(ctx, request.user!.id, date)));
     });
 
-    app.post<{ Body: Record<string, unknown> }>('/import', { bodyLimit: IMPORT_LIMIT, schema: { body: { type: 'object' } } }, async (request) =>
+    app.post<{ Body: Record<string, unknown> }>('/import', { bodyLimit: IMPORT_LIMIT, onRequest: reserveTransfer(ctx, IMPORT_LIMIT), schema: { body: { type: 'object' } } }, async (request) =>
       importLibrary(ctx, request.user!.id, request.body));
   };
 }

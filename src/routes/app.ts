@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Device, User } from '../accounts.ts';
 import { isRecordId } from '../backup.ts';
-import { enforce, errorSchema, HttpError, type Context } from '../context.ts';
+import { enforce, errorSchema, HttpError, reserveTransfer, TRACK_READ, type Context } from '../context.ts';
 import { AERODATABOX_URL } from '../flights/aerodatabox.ts';
 import { providerHttpStatus } from '../flights/status-service.ts';
 import { WatchLimitError, WatchScheduleError } from '../flights/watches.ts';
@@ -138,6 +138,7 @@ function backupRoutes(ctx: Context) {
 
     app.put<{ Params: { id: string }; Body: unknown }>('/backup/tracks/:id', {
       bodyLimit: TRACK_BODY_LIMIT,
+      onRequest: reserveTransfer(ctx, TRACK_BODY_LIMIT),
       schema: { tags: ['Backup'], summary: 'Save one recorded track', body: { type: 'object' } },
     }, async (request, reply) => {
       await ctx.backup.saveTrack(request.user!.id, request.params.id, request.body);
@@ -145,7 +146,7 @@ function backupRoutes(ctx: Context) {
       return reply.code(204).send();
     });
 
-    app.get<{ Params: { id: string } }>('/backup/tracks/:id', { schema: { tags: ['Backup'], summary: 'Read one recorded track' } }, async (request) => {
+    app.get<{ Params: { id: string } }>('/backup/tracks/:id', { onRequest: reserveTransfer(ctx, TRACK_READ), schema: { tags: ['Backup'], summary: 'Read one recorded track' } }, async (request) => {
       const track = isRecordId(request.params.id) ? await ctx.backup.track(request.user!.id, request.params.id) : null;
       if (!track) throw new HttpError(404, 'track_not_found', 'This track is not saved here');
       return track;

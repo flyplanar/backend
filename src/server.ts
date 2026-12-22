@@ -13,7 +13,7 @@ import { Database } from './database.ts';
 import { FlightStatusService } from './flights/status-service.ts';
 import { FlightStore } from './flights/store.ts';
 import { WatchService } from './flights/watches.ts';
-import { RateLimiter } from './limits.ts';
+import { RateLimiter, TransferBudget } from './limits.ts';
 import { takeDailySnapshot } from './maintenance.ts';
 import { OidcError, OidcService } from './oidc.ts';
 import { appRoutes } from './routes/app.ts';
@@ -73,6 +73,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     watches,
     setupCode: config.setupCode ?? readableCode(),
     now,
+    transfers: new TransferBudget(192 * 1024 * 1024),
     limits: {
       api: new RateLimiter(60, MINUTE, now),
       backup: new RateLimiter(600, MINUTE, now),
@@ -125,7 +126,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
       console.error(`${request.method} ${request.routeOptions.url ?? 'unknown route'} failed:`, error);
     }
     // The body of a refused request may still be on its way: do not wait for it.
-    if (statusCode === 401 || statusCode === 413) reply.header('Connection', 'close');
+    if (statusCode === 401 || statusCode === 413 || code === 'busy') reply.header('Connection', 'close');
     return reply.code(statusCode).type('application/json').send({ error: code, message, ...extra });
   });
 

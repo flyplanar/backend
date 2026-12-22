@@ -167,6 +167,32 @@ test('an anonymous request that never ends does not keep its connection', async 
   }
 });
 
+test('parallel large uploads share a fixed amount of memory, given back when a client leaves', async () => {
+  const h = await startInstance();
+  try {
+    const { token } = await h.phone(h.admin);
+    await h.app.listen({ host: '127.0.0.1', port: 0 });
+    const { port } = h.app.server.address() as AddressInfo;
+    const upload = () => new Promise<{ first: string; end: () => void }>((ready) => {
+      const socket = connect(port, '127.0.0.1');
+      socket.on('error', () => {});
+      const waiting = setTimeout(() => ready({ first: '', end: () => socket.destroy() }), 400);
+      socket.once('data', (data) => { clearTimeout(waiting); ready({ first: String(data).split('\r\n')[0]!, end: () => socket.destroy() }); });
+      socket.write(`PUT /v1/backup/tracks/track-0001 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${32 * 1024 * 1024}\r\n\r\n{`);
+    });
+    const uploads = await Promise.all(Array.from({ length: 9 }, upload));
+    assert.equal(uploads.filter((u) => u.first === '').length, 6);
+    assert.equal(uploads.filter((u) => u.first.includes('503')).length, 3);
+    for (const { end } of uploads) end();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const again = await upload();
+    assert.equal(again.first, '');
+    again.end();
+  } finally {
+    await h.close();
+  }
+});
+
 test('data survives a restart, in private files, with a daily snapshot', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'planar-test-'));
   const config = { ...testConfig, dataDir };

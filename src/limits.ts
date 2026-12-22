@@ -52,3 +52,23 @@ export class RateLimiter {
     if (this.counters.size >= 10_000) for (const key of [...this.counters.keys()].slice(0, 5000)) this.counters.delete(key);
   }
 }
+
+/** Memory shared by large transfers, so parallel ones cannot exhaust the server. */
+export class TransferBudget {
+  private readonly max: number;
+  private used = 0;
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  /** Reserves room and returns how to give it back, or null when there is none left. */
+  reserve(bytes: number): (() => void) | null {
+    if (this.used > 0 && this.used + bytes > this.max) return null;
+    this.used += bytes;
+    let held = true;
+    return () => {
+      if (held) this.used -= bytes;
+      held = false;
+    };
+  }
+}
