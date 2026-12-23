@@ -14,7 +14,7 @@ Your data stays in one folder. Nothing is sent to the Planar team.
 You need Docker and a domain name with HTTPS.
 
 ```bash
-curl -O https://raw.githubusercontent.com/planarair/backend/main/compose.yaml
+curl -O https://raw.githubusercontent.com/flyplanar/backend/main/compose.yaml
 ```
 
 ```bash
@@ -135,7 +135,7 @@ docker compose pull && docker compose up -d
 The `1` tag follows every compatible version. `edge` follows the main branch. Images are built for amd64 and arm64 by GitHub Actions, and you can check where one comes from:
 
 ```bash
-gh attestation verify oci://ghcr.io/planarair/backend:1 --owner planarair
+gh attestation verify oci://ghcr.io/flyplanar/backend:1 --owner flyplanar
 ```
 
 ## Flight data and notifications
@@ -161,7 +161,7 @@ scripts/dev-https.sh  # a throwaway instance over HTTPS, to try the app in a sim
 
 ## Security
 
-Report a vulnerability privately with [GitHub's form](https://github.com/planarair/backend/security/advisories/new), not in an issue.
+Report a vulnerability privately with [GitHub's form](https://github.com/flyplanar/backend/security/advisories/new), not in an issue.
 
 ## License
 
