@@ -204,7 +204,7 @@ function Ready({ form, children }: { form: ReturnType<typeof useSettings>; child
 
 interface Status {
   version: string; node: string; databaseBytes: number; snapshots: { name: string; bytes?: number }[];
-  provider: { configured: boolean; today: number; month: number; checks: 'running' | 'paused' | 'rejected' }; watches: number;
+  provider: { configured: boolean; today: number; month: number; checks: 'running' | 'paused' | 'rejected'; problems: { provider: Provider; reason: 'auth' | 'quota' }[] }; watches: number;
 }
 
 function General() {
@@ -336,18 +336,21 @@ function SignIn() {
   );
 }
 
+const PROVIDERS = [
+  { value: 'aerodatabox', label: 'AeroDataBox' },
+  { value: 'flightaware', label: 'FlightAware' },
+  { value: 'airlabs', label: 'AirLabs' },
+] as const;
+type Provider = (typeof PROVIDERS)[number]['value'];
+const providerLabel = (id: Provider) => PROVIDERS.find((provider) => provider.value === id)!.label;
+
 function FlightData() {
   const form = useSettings();
   const status = useData(() => api<Status>('GET', '/admin/status'), [form.data]);
-  const test = useTask();
-  const [passed, setPassed] = useState(false);
-  const [tested, setTested] = useState<unknown>(null);
   const provider = status.data?.provider;
-  const selectedProvider = String(form.values.statusProvider ?? 'aerodatabox') as 'aerodatabox' | 'flightaware' | 'airlabs';
-  const keyName = { aerodatabox: 'aerodataboxKey', flightaware: 'flightawareKey', airlabs: 'airlabsKey' }[selectedProvider];
-  const keyIsReady = !!form.data?.secrets[keyName] && !(keyName in form.draft) && !('statusProvider' in form.draft);
-  // A result only speaks for the saved settings it was run with: each save replaces them.
-  const showResult = keyIsReady && tested === form.data;
+  const selected = String(form.values.statusProvider ?? 'aerodatabox') as Provider;
+  const fallback = form.values.statusFallback === true;
+  const others = PROVIDERS.filter((other) => other.value !== selected);
   return (
     <Ready form={form}>{() => (
       <>
@@ -357,25 +360,49 @@ function FlightData() {
             {provider.configured ? `${t.checks[provider.checks]}. ${fill(t.callsUsed, { today: number(provider.today), month: number(provider.month) })}. ${count(t.watchedFlights, status.data!.watches)}.` : t.notConfigured}
           </Notice>
         ) : null}
+        {provider?.problems.map((problem) => (
+          <Notice key={problem.provider} tone="wrong">{fill(t.providerProblems[problem.reason], { name: providerLabel(problem.provider) })}</Notice>
+        ))}
         <Group title={t.provider}>
-          {form.choice('statusProvider', t.providerSelect, [{ value: 'aerodatabox', label: 'AeroDataBox' }, { value: 'flightaware', label: 'FlightAware' }, { value: 'airlabs', label: 'AirLabs' }])}
-          {selectedProvider === 'flightaware' ? <p class="hint">{t.flightAwareLicenseHint}</p> : null}
-          {selectedProvider === 'airlabs' ? <p class="hint">{t.airlabsHint}</p> : null}
-          {form.text(keyName, t.apiKey, undefined, 'password')}
-          {selectedProvider === 'aerodatabox' ? form.choice('aerodataboxGateway', t.gateway, [{ value: 'rapidapi', label: 'RapidAPI' }, { value: 'apimarket', label: 'API.Market' }, { value: 'direct', label: 'AeroDataBox' }]) : null}
-          <div class="line">
-            <div><strong>{t.testKey}</strong><p class="hint">{!showResult ? t.testKeyHint : test.error ? <span class="wrong">{test.error}</span> : passed ? t.keyWorks : t.testKeyHint}</p></div>
-            <Button busy={test.busy} disabled={!keyIsReady} onClick={() => {
-              setPassed(false);
-              setTested(form.data);
-              void test.run(async () => { await api('POST', '/admin/provider/test', {}); setPassed(true); }).then(() => status.reload());
-            }}>{t.testKey}</Button>
-          </div>
+          {form.choice('statusProvider', t.providerSelect, [...PROVIDERS])}
+          <ProviderKey key={selected} provider={selected} form={form} onTested={() => void status.reload()} />
+          {form.toggle('statusFallback', t.statusFallback, t.statusFallbackHint)}
         </Group>
+        {fallback ? others.map(({ value, label }) => (
+          <Group key={value} title={label}><ProviderKey provider={value} form={form} onTested={() => void status.reload()} /></Group>
+        )) : null}
         <Group note={t.zeroNoLimit}>{form.integer('providerMonthlyCalls', t.monthlyCalls)}{form.integer('providerDailyCallsPerUser', t.dailyCalls)}</Group>
         <Group>{form.integer('watchLimitPerDevice', t.perDevice)}{form.integer('watchLimitTotal', t.perInstance)}</Group>
       </>
     )}</Ready>
+  );
+}
+
+/** Key of one provider, with a test of the saved one. */
+function ProviderKey({ provider, form, onTested }: { provider: Provider; form: ReturnType<typeof useSettings>; onTested: () => void }) {
+  const test = useTask();
+  const [passed, setPassed] = useState(false);
+  const [tested, setTested] = useState<unknown>(null);
+  const keyName = `${provider}Key`;
+  const changed = [keyName, 'statusProvider', 'statusFallback', ...(provider === 'aerodatabox' ? ['aerodataboxGateway'] : [])];
+  const keyIsReady = !!form.data?.secrets[keyName] && !changed.some((key) => key in form.draft);
+  // A result only speaks for the saved settings it was run with: each save replaces them.
+  const showResult = keyIsReady && tested === form.data;
+  return (
+    <>
+      {provider === 'flightaware' ? <p class="hint">{t.flightAwareLicenseHint}</p> : null}
+      {provider === 'airlabs' ? <p class="hint">{t.airlabsHint}</p> : null}
+      {form.text(keyName, t.apiKey, undefined, 'password')}
+      {provider === 'aerodatabox' ? form.choice('aerodataboxGateway', t.gateway, [{ value: 'rapidapi', label: 'RapidAPI' }, { value: 'apimarket', label: 'API.Market' }, { value: 'direct', label: 'AeroDataBox' }]) : null}
+      <div class="line">
+        <div><strong>{t.testKey}</strong><p class="hint">{!showResult ? t.testKeyHint : test.error ? <span class="wrong">{test.error}</span> : passed ? t.keyWorks : t.testKeyHint}</p></div>
+        <Button busy={test.busy} disabled={!keyIsReady} onClick={() => {
+          setPassed(false);
+          setTested(form.data);
+          void test.run(async () => { await api('POST', '/admin/provider/test', { provider }); setPassed(true); }).then(onTested);
+        }}>{t.testKey}</Button>
+      </div>
+    </>
   );
 }
 

@@ -21,7 +21,7 @@ import { takeDailySnapshot } from './maintenance.ts';
 import { OidcError, OidcService } from './oidc.ts';
 import { appRoutes } from './routes/app.ts';
 import { webRoutes } from './routes/web.ts';
-import { SettingError, Settings } from './settings.ts';
+import { DEFINITIONS, SettingError, Settings } from './settings.ts';
 
 const MINUTE = 60 * 1000;
 const { version } = JSON.parse(readFileSync(resolve(import.meta.dirname, '../package.json'), 'utf8')) as { version: string };
@@ -51,6 +51,9 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
   const status = new FlightStatusService(() => ({
     provider: settings.get('statusProvider'),
     key: settings.get(`${settings.get('statusProvider')}Key`),
+    fallbacks: settings.get('statusFallback')
+      ? DEFINITIONS.statusProvider.choices.filter((id) => id !== settings.get('statusProvider')).map((id) => ({ provider: id, key: settings.get(`${id}Key`) }))
+      : [],
     gateway: settings.get('aerodataboxGateway'),
     monthlyCalls: settings.get('providerMonthlyCalls'),
     dailyCallsPerUser: settings.get('providerDailyCallsPerUser'),
@@ -63,7 +66,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     limits: () => ({ perDevice: settings.get('watchLimitPerDevice'), total: settings.get('watchLimitTotal') }),
   });
   settings.onChange((keys) => {
-    if (keys.some((key) => /^(statusProvider|provider|aerodatabox|flightaware|airlabs)/.test(key))) watches.resume();
+    if (keys.some((key) => /^(statusProvider|statusFallback|provider|aerodatabox|flightaware|airlabs)/.test(key))) watches.resume();
   });
   const quarter = 15 * MINUTE;
   const ctx: Context = {

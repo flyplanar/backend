@@ -3,7 +3,7 @@
  * a license that permits sharing with connected users; the Personal license is for one individual.
  * Built from the AeroAPI v4 OpenAPI spec: GET /flights/{ident}, header
  * x-apikey, times in ISO UTC, delays in seconds. The query window is limited to 10 days back and
- * 2 days ahead, so a flight further out is not asked for at all (each call is billed).
+ * 2 days ahead; further out, GET /schedules gives the published times up to a year ahead.
  */
 import { ProviderError, type FlightStatus, type FlightStatusReport, type ProviderEndpoint, type StatusFetch } from './aerodatabox.ts';
 
@@ -13,6 +13,8 @@ const DAY = 24 * 3600_000;
 /** Margins inside the documented window, so clock skew does not turn into a 400. */
 const PAST_LIMIT_MS = 10 * DAY - 3600_000;
 const FUTURE_LIMIT_MS = 2 * DAY - 3600_000;
+/** GET /schedules answers up to one year ahead, end of the range included. */
+const TIMETABLE_LIMIT_MS = 363 * DAY;
 
 interface RawAirport {
   code?: string | null;
@@ -189,20 +191,137 @@ export function parseFlightAware(
   };
 }
 
-/** Fetch and parse; null when FlightAware knows no such leg or the date is outside its window. */
+function assertOk(status: number): void {
+  if (status === 401 || status === 403) throw new ProviderError('auth', `FlightAware rejected the key (HTTP ${status})`);
+  // Its plans limit result sets per minute (10 on Personal), not requests per month.
+  if (status === 429) throw new ProviderError('quota', 'FlightAware rate limit reached (HTTP 429)', true);
+  if (status < 200 || status >= 300) throw new ProviderError('http', `FlightAware HTTP ${status}`);
+}
+
+interface RawScheduled {
+  ident?: string;
+  ident_icao?: string | null;
+  ident_iata?: string | null;
+  actual_ident?: string | null;
+  actual_ident_icao?: string | null;
+  actual_ident_iata?: string | null;
+  aircraft_type?: string | null;
+  scheduled_out?: string | null;
+  scheduled_in?: string | null;
+  origin?: string | null;
+  origin_icao?: string | null;
+  origin_iata?: string | null;
+  destination?: string | null;
+  destination_icao?: string | null;
+  destination_iata?: string | null;
+}
+
+/** Whether some departures of that local date are further ahead than GET /flights answers. */
+export function needsTimetable(date: string, now: number): boolean {
+  const day = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(day) && day + 1.5 * DAY > now + FUTURE_LIMIT_MS && day < now + TIMETABLE_LIMIT_MS;
+}
+
+/** Published timetable of a flight number on a route: GET /schedules/{start}/{end}. */
+export function flightAwareTimetableRequest(key: string, flightNumber: string, date: string, from: string, to: string): { url: string; headers: Record<string, string> } | null {
+  const digits = /^(?:[A-Z]{3}|[A-Z0-9]{2})(\d{1,4})[A-Z]?$/.exec(flightNumber.replace(/\s+/g, '').toUpperCase())?.[1];
+  const day = Date.parse(`${date}T00:00:00Z`);
+  if (!digits || !Number.isFinite(day)) return null;
+  // Every UTC time that can fall on that local date, from UTC+14 to UTC−12.
+  const range = `${encodeURIComponent(stamp(day - 14 * 3600_000))}/${encodeURIComponent(stamp(day + 1.5 * DAY))}`;
+  // No airline filter: one IATA code can cover several operators (U2 is EZY, EJU and EZS).
+  const q = `origin=${encodeURIComponent(from)}&destination=${encodeURIComponent(to)}&flight_number=${Number(digits)}`;
+  return { url: `${FLIGHTAWARE_BASE}/schedules/${range}?${q}`, headers: { Accept: 'application/json', 'x-apikey': key.trim() } };
+}
+
+/** Time zones never change for an airport, and each lookup is billed: kept while the process runs. */
+const airportZones = new Map<string, string>();
+
+async function airportZone(code: string, headers: Record<string, string>, get: StatusFetch): Promise<string | null> {
+  const known = airportZones.get(code);
+  if (known) return known;
+  const res = await get(`${FLIGHTAWARE_BASE}/airports/${encodeURIComponent(code)}`, { headers });
+  if (res.status === 404) return null;
+  assertOk(res.status);
+  const zone = blank(((await res.json()) as { timezone?: string | null } | null)?.timezone);
+  if (zone) airportZones.set(code, zone);
+  return zone;
+}
+
+/** Scheduled times only: status, gates and delays come from GET /flights nearer to departure. */
+async function fetchTimetable(
+  options: { key: string; flightNumber: string; date: string; from?: string | null; to?: string | null },
+  now: number,
+  get: StatusFetch,
+): Promise<FlightStatusReport | null> {
+  if (!options.from || !options.to) return null;
+  const request = flightAwareTimetableRequest(options.key, options.flightNumber, options.date, options.from, options.to);
+  if (!request) return null;
+  const res = await get(request.url, { headers: request.headers });
+  if (res.status === 404) return null;
+  assertOk(res.status);
+  const scheduled = ((await res.json()) as { scheduled?: unknown } | null)?.scheduled;
+  if (!Array.isArray(scheduled)) throw new ProviderError('format', 'unexpected FlightAware response');
+  const legs = (scheduled as RawScheduled[]).filter((x) => !!iso(x?.scheduled_out));
+  if (!legs.length) return null;
+
+  const originCode = blank(legs[0]!.origin_icao) ?? options.from;
+  const originZone = await airportZone(originCode, request.headers, get);
+  const sameDay = legs.filter((x) => wallClock(x.scheduled_out!, originZone)?.date === options.date);
+  const wanted = options.flightNumber.replace(/\s+/g, '').toUpperCase();
+  const exact = sameDay.find((x) => [x.ident_iata, x.ident_icao, x.ident, x.actual_ident_iata, x.actual_ident_icao, x.actual_ident].some((i) => i?.toUpperCase() === wanted));
+  // Listed under another code of the same airline: accepted when it is the only departure.
+  const single = new Set(sameDay.map((x) => iso(x.scheduled_out))).size === 1 ? sameDay[0] : undefined;
+  const leg = exact ?? single;
+  if (!leg) return null;
+
+  const destinationZone = await airportZone(blank(leg.destination_icao) ?? options.to, request.headers, get);
+  const side = (codes: { code?: string | null; icao?: string | null; iata?: string | null }, at: string | null | undefined, zone: string | null) => {
+    const times = { scheduled: at };
+    const e = endpoint({ code: codes.code, code_icao: codes.icao, code_iata: codes.iata, timezone: zone }, times, {}, {});
+    // Without a zone the UTC time would pass for a local one.
+    return zone ? e : { ...e, scheduledLocal: null };
+  };
+  return {
+    provider: 'flightaware',
+    number: wanted,
+    carrierIata: null,
+    carrierIcao: null,
+    airline: null,
+    status: 'scheduled',
+    rawStatus: 'Scheduled',
+    departure: side({ code: leg.origin, icao: leg.origin_icao, iata: leg.origin_iata }, leg.scheduled_out, originZone),
+    arrival: side({ code: leg.destination, icao: leg.destination_icao, iata: leg.destination_iata }, leg.scheduled_in, destinationZone),
+    aircraft: blank(leg.aircraft_type) ? { registration: null, modelName: blank(leg.aircraft_type) } : null,
+    delayMinutes: null,
+    arrivalDelayMinutes: null,
+    mayBeCancelled: false,
+    updatedAt: new Date(now).toISOString(),
+    fetchedAt: now,
+    timetable: true,
+  };
+}
+
+/** Fetch and parse; null when FlightAware knows no such leg or the date is outside what it covers. */
 export async function fetchFlightAwareStatus(
   options: { key: string; flightNumber: string; date: string; from?: string | null; to?: string | null; now?: number },
   get: StatusFetch,
 ): Promise<FlightStatusReport | null> {
   const now = options.now ?? Date.now();
   const window = flightAwareWindow(options.date, now);
-  if (!window) return null;
+  const report = window ? await fetchLeg(options, window, now, get) : null;
+  return report ?? (needsTimetable(options.date, now) ? fetchTimetable(options, now, get) : null);
+}
+
+async function fetchLeg(
+  options: { key: string; flightNumber: string; date: string; from?: string | null; to?: string | null },
+  window: { start: string; end: string },
+  now: number,
+  get: StatusFetch,
+): Promise<FlightStatusReport | null> {
   const { url, headers } = flightAwareRequest(options.key, options.flightNumber, window);
   const res = await get(url, { headers });
   if (res.status === 404) return null;
-  if (res.status === 401 || res.status === 403) throw new ProviderError('auth', `FlightAware rejected the key (HTTP ${res.status})`);
-  // Its plans limit result sets per minute (10 on Personal), not requests per month.
-  if (res.status === 429) throw new ProviderError('quota', 'FlightAware rate limit reached (HTTP 429)', true);
-  if (res.status < 200 || res.status >= 300) throw new ProviderError('http', `FlightAware HTTP ${res.status}`);
+  assertOk(res.status);
   return parseFlightAware(await res.json(), { date: options.date, from: options.from, to: options.to }, now);
 }

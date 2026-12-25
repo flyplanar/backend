@@ -16,6 +16,13 @@ const flightAwareBody = (gate = '10', departure = departureAt, over: object = {}
     scheduled_out: at(departure), scheduled_in: at(departure + HOUR), gate_origin: gate, status: 'Scheduled', ...over,
   }],
 });
+const timetableBody = (departure: number) => ({
+  scheduled: [{
+    ident: 'TAP123', ident_iata: 'TP123', origin: 'LPPT', origin_icao: 'LPPT', origin_iata: 'LIS',
+    destination: 'LPPR', destination_icao: 'LPPR', destination_iata: 'OPO', aircraft_type: 'A320',
+    scheduled_out: at(departure), scheduled_in: at(departure + HOUR),
+  }],
+});
 /** What the free plan documents: local times, no status, delay, gate or UTC time. */
 const airLabsFreeBody = { response: { flight_iata: 'TP123', airline_iata: 'TP', dep_iata: 'LIS', dep_time: '2026-12-24 09:00', arr_iata: 'OPO', arr_time: '2026-12-24 10:00', aircraft_icao: 'A320' } };
 
@@ -80,20 +87,46 @@ test('the provider and its key can come from the environment', async () => {
   }
 });
 
-test('FlightAware is not asked, nor counted, before its window opens', async () => {
+test('FlightAware gives the timetable before its status window opens, and every request is counted', async () => {
   const h = await startInstance({ now: departureAt - 20 * 24 * HOUR });
   try {
     const phone = await h.phone(h.admin);
     await h.admin.patch('/api/admin/settings', { statusProvider: 'flightaware', flightawareKey: 'fa-key' });
-    h.network.provider = () => jsonResponse(flightAwareBody());
-    assert.equal((await phone.send('GET', URL_24)).json().error, 'flight_not_found');
-    assert.equal(h.network.providerCalls, 0);
-    assert.equal((await h.admin.get('/api/admin/status')).json().provider.month, 0);
+    h.network.provider = (url) => jsonResponse(url.includes('/schedules/') ? timetableBody(departureAt)
+      : url.includes('/airports/') ? { timezone: 'Europe/Lisbon' } : flightAwareBody());
+    const early = await phone.send('GET', URL_24);
+    assert.equal(early.statusCode, 200, early.body);
+    assert.deepEqual([early.json().report.status, early.json().report.departure.scheduledLocal], ['scheduled', '09:00']);
+    const { month } = (await h.admin.get('/api/admin/status')).json().provider;
+    assert.equal(month, h.network.providerCalls);
     h.clock.now = departureAt - 24 * HOUR;
     assert.equal((await phone.send('GET', URL_24)).statusCode, 200);
-    assert.equal((await h.admin.get('/api/admin/status')).json().provider.month, 1);
+    assert.equal((await h.admin.get('/api/admin/status')).json().provider.month, h.network.providerCalls);
+    assert.match(h.network.providerUrls.at(-1)!, /\/flights\/TP123/);
   } finally {
     await h.close();
+  }
+});
+
+test('a watch made from the timetable only announces real news in the first live status', async () => {
+  const onTime = { estimated_out: at(day) };
+  const delayed = { departure_delay: 3600, status: 'Delayed' };
+  // Nine days ahead, the first report has expired by the first check; four days ahead, it is still there.
+  for (const [days, over, pushes] of [[9, onTime, 0], [9, delayed, 1], [4, onTime, 0], [4, delayed, 1]] as const) {
+    const h = watchHarness(day - days * 24 * HOUR);
+    try {
+      Object.assign(h.settings, { provider: 'flightaware', key: 'fa-key' });
+      h.network.provider = (url) => jsonResponse(url.includes('/schedules/') ? timetableBody(day) : { timezone: 'Europe/Lisbon' });
+      const { watch } = (await h.watches.create(input(1)))!;
+      assert.equal(watch.nextCheckAt, day - 24 * HOUR);
+      h.network.provider = () => jsonResponse(flightAwareBody('22', day, over));
+      h.clock.now = watch.nextCheckAt;
+      await h.watches.runDue();
+      assert.equal(h.network.pushes.length, pushes);
+      assert.equal(h.store.getWatch(watch.id)!.notified?.departure.gate, '22');
+    } finally {
+      h.close();
+    }
   }
 });
 
@@ -227,3 +260,68 @@ for (const status of [401, 429]) {
     }
   });
 }
+
+test('the other providers answer in turn when backup sources are on', async () => {
+  const h = await startInstance({ now: departureAt - 24 * HOUR });
+  try {
+    const phone = await h.phone(h.admin);
+    await h.admin.patch('/api/admin/settings', { statusProvider: 'flightaware', flightawareKey: 'fa-key', aerodataboxKey: 'adb-key', aerodataboxGateway: 'direct' });
+    const adb = () => jsonResponse(flightBody({ departureAt }));
+    h.network.provider = (url) => url.includes('flightaware') ? jsonResponse({}, 404) : adb();
+    assert.equal((await phone.send('GET', URL_24)).statusCode, 404);
+    assert.ok(h.network.providerUrls.every((url) => url.includes('flightaware')));
+
+    await h.admin.patch('/api/admin/settings', { statusFallback: true });
+    const found = await phone.send('GET', URL_24);
+    assert.deepEqual([found.statusCode, found.json().report.provider, found.json().attribution.name], [200, 'aerodatabox', 'AeroDataBox']);
+    // No key for AirLabs: never asked.
+    assert.ok(!h.network.providerUrls.some((url) => url.includes('airlabs')));
+
+    // A refused key is reported, and that provider is left alone while the other answers.
+    h.clock.now += HOUR;
+    h.network.provider = (url) => url.includes('flightaware') ? jsonResponse({}, 401) : adb();
+    assert.equal((await phone.send('GET', URL_24)).json().report.provider, 'aerodatabox');
+    const problems = async () => (await h.admin.get('/api/admin/status')).json().provider.problems;
+    assert.deepEqual(await problems(), [{ provider: 'flightaware', reason: 'auth' }]);
+    h.clock.now += 35 * MINUTE;
+    const calls = h.network.providerUrls.filter((url) => url.includes('flightaware')).length;
+    assert.equal((await phone.send('GET', URL_24)).statusCode, 200);
+    assert.equal(h.network.providerUrls.filter((url) => url.includes('flightaware')).length, calls);
+
+    // The test asks the provider it names, even a resting one, and a success ends its rest.
+    const check = (provider: string) => h.admin.post('/api/admin/provider/test', { provider });
+    assert.equal((await check('flightaware')).json().error, 'provider_auth_failed');
+    assert.equal((await check('airlabs')).json().error, 'provider_not_configured');
+    h.network.provider = () => jsonResponse({}, 404);
+    assert.equal((await check('flightaware')).statusCode, 204);
+    assert.deepEqual(await problems(), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('watches go on with a backup source, and stop only when every key is refused', async () => {
+  const h = watchHarness(day - 5 * HOUR);
+  try {
+    Object.assign(h.settings, { provider: 'flightaware', key: 'fa-key', fallbacks: [{ provider: 'aerodatabox', key: 'adb-key' }] });
+    h.network.provider = () => jsonResponse(flightAwareBody('10', day));
+    const { watch } = (await h.watches.create(input(1)))!;
+    h.network.provider = (url) => url.includes('flightaware') ? jsonResponse({}, 401) : jsonResponse(flightBody({ departureAt: day, status: 'Delayed', delayMinutes: 60 }));
+    h.clock.now = watch.nextCheckAt;
+    await h.watches.runDue();
+    assert.equal(h.watches.state(), 'running');
+    assert.equal(h.network.pushes.length, 1);
+    assert.match(String(h.network.pushes[0]!.body), /statut\. Données AeroDataBox/);
+    // One key refused, the other source only down: checks will resume by themselves.
+    h.network.provider = (url) => jsonResponse({}, url.includes('flightaware') ? 401 : 500);
+    h.clock.now = h.store.getWatch(watch.id)!.nextCheckAt;
+    await h.watches.runDue();
+    assert.equal(h.watches.state(), 'running');
+    h.network.provider = () => jsonResponse({}, 401);
+    h.clock.now = h.store.getWatch(watch.id)!.nextCheckAt;
+    await h.watches.runDue();
+    assert.equal(h.watches.state(), 'rejected');
+  } finally {
+    h.close();
+  }
+});

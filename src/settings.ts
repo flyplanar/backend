@@ -25,6 +25,8 @@ export const DEFINITIONS = {
   httpsRedirect: { type: 'boolean', default: false },
 
   statusProvider: { type: 'choice', default: 'aerodatabox', choices: ['aerodatabox', 'flightaware', 'airlabs'] },
+  /** Asks the other providers with a saved key when the selected one has no answer. */
+  statusFallback: { type: 'boolean', default: false },
   aerodataboxKey: { type: 'secret', default: '', maxLength: 300 },
   aerodataboxGateway: { type: 'choice', default: 'rapidapi', choices: ['rapidapi', 'apimarket', 'direct'] },
   flightawareKey: { type: 'secret', default: '', maxLength: 300 },

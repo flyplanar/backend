@@ -94,14 +94,14 @@ test('status: cancellation only when the text says so, diversion and arrival', (
 
 const reply = (status: number, body: unknown = null): StatusFetch => async () => ({ status, json: async () => body });
 
-test('fetch maps HTTP errors and skips the call outside the window', async () => {
+test('fetch maps HTTP errors and skips the call for a date it cannot answer', async () => {
   const q = { key: 'k', flightNumber: 'AF6', date: '2026-12-20', now: NOW };
   await assert.rejects(fetchFlightAwareStatus(q, reply(401)), (e: ProviderError) => e.kind === 'auth');
   await assert.rejects(fetchFlightAwareStatus(q, reply(429)), (e: ProviderError) => e.kind === 'quota' && e.brief);
   await assert.rejects(fetchFlightAwareStatus(q, reply(500)), (e: ProviderError) => e.kind === 'http');
   assert.equal(await fetchFlightAwareStatus(q, reply(404)), null);
   let called = false;
-  assert.equal(await fetchFlightAwareStatus({ ...q, date: '2027-01-15' }, async () => ((called = true), { status: 200, json: async () => ({ flights: [] }) })), null);
+  assert.equal(await fetchFlightAwareStatus({ ...q, date: '2028-01-15' }, async () => ((called = true), { status: 200, json: async () => ({ flights: [] }) })), null);
   assert.equal(called, false);
   assert.equal((await fetchFlightAwareStatus(q, reply(200, { flights: [AF6] })))?.status, 'airborne');
 });
@@ -119,4 +119,30 @@ test('runway times stand in for missing gate times', () => {
   assert.equal(r.departure.estimatedLocal, '11:20');
   assert.equal(r.departure.gateTime.scheduled, '2026-12-20T09:45:00.000Z');
   assert.equal(r.departure.gateTime.estimated, '2026-12-20T10:20:00.000Z');
+});
+
+test('beyond two days, the published timetable gives the local times', async () => {
+  const urls: string[] = [];
+  const leg = {
+    ident: 'EJU6805', ident_icao: 'EJU6805', ident_iata: 'EC6805', actual_ident: null, aircraft_type: 'A320',
+    origin: 'LPPR', origin_icao: 'LPPR', origin_iata: 'OPO', destination: 'LFMN', destination_icao: 'LFMN', destination_iata: 'NCE',
+    scheduled_out: '2027-01-03T10:00:00Z', scheduled_in: '2027-01-03T12:20:00Z',
+  };
+  const get: StatusFetch = async (url) => {
+    urls.push(url);
+    const body = url.includes('/schedules/') ? { scheduled: [{ ...leg, scheduled_out: '2027-01-02T10:00:00Z' }, leg] }
+      : { timezone: url.endsWith('/LPPR') ? 'Europe/Lisbon' : 'Europe/Paris' };
+    return { status: 200, json: async () => body };
+  };
+  const q = { key: 'k', flightNumber: 'U2 6805', date: '2027-01-03', from: 'OPO', to: 'NCE', now: NOW };
+  const r = await fetchFlightAwareStatus(q, get);
+  assert.ok(r);
+  assert.equal(urls[0], 'https://aeroapi.flightaware.com/aeroapi/schedules/2027-01-02T10%3A00%3A00Z/2027-01-04T12%3A00%3A00Z?origin=OPO&destination=NCE&flight_number=6805');
+  assert.deepEqual([r.number, r.status, r.departure.iata, r.departure.scheduledLocal, r.arrival.scheduledLocal], ['U26805', 'scheduled', 'OPO', '10:00', '13:20']);
+  assert.equal(r.departure.gateTime.scheduled, '2027-01-03T10:00:00.000Z');
+  // The time zones are known now.
+  await fetchFlightAwareStatus(q, get);
+  assert.equal(urls.length, 4);
+  assert.equal(await fetchFlightAwareStatus(q, reply(200, { scheduled: [] })), null);
+  await assert.rejects(fetchFlightAwareStatus(q, reply(429)), (e: ProviderError) => e.kind === 'quota');
 });

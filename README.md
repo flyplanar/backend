@@ -86,6 +86,7 @@ Everything is in the web interface. You can also fix any setting from the enviro
 | `PLANAR_HTTPS_CERTIFICATE`, `PLANAR_HTTPS_PRIVATE_KEY` | | PEM text for `own`, with `\n` for line breaks |
 | `PLANAR_HTTPS_REDIRECT` | `false` | Sends HTTP visitors to the public address |
 | `PLANAR_STATUS_PROVIDER` | `aerodatabox` | `aerodatabox`, `flightaware` or `airlabs` |
+| `PLANAR_STATUS_FALLBACK` | `false` | Asks the other providers with a key when the first has no answer |
 | `PLANAR_AERODATABOX_KEY` | | Flight data key |
 | `PLANAR_AERODATABOX_GATEWAY` | `rapidapi` | `rapidapi`, `apimarket` or `direct` |
 | `PLANAR_FLIGHTAWARE_KEY` | | FlightAware AeroAPI key |
@@ -140,9 +141,9 @@ gh attestation verify oci://ghcr.io/flyplanar/backend:1 --owner flyplanar
 
 ## Flight data and notifications
 
-Only the selected provider is queried for a flight. The instance returns its name and link with each status so the app can show the right attribution. FlightAware answers from two days before departure. AirLabs returns the closest flight for a number, so it only matches around the day of travel, and its free plan gives scheduled times without status, delays or gates, so without notifications. FlightAware AeroAPI Personal is licensed for one individual and does not permit transferring or sublicensing its data; use an AeroAPI plan that allows distribution to everyone who can access status on this instance. See the [FlightAware Personal License](https://www.flightaware.com/commercial/aeroapi/AeroAPI_Personal_License_Jul2026_v2.pdf) and [AeroAPI plan details](https://www.flightaware.com/commercial/aeroapi/).
+The main provider is asked first. If you turn on the backup sources, the others with a saved key are asked in turn, AeroDataBox, FlightAware then AirLabs, when it does not know the flight, has reached its limit or does not answer; every request counts towards the limits of the instance. A status always comes from a single provider, because FlightAware forbids combining its data with another live source. The instance returns its name and link with each status so the app can show the right attribution. FlightAware gives the published times up to a year ahead, then status, delays and gates from two days before departure. AirLabs returns the closest flight for a number, so it only matches around the day of travel, and its free plan gives scheduled times without status, delays or gates, so without notifications. FlightAware AeroAPI Personal is licensed for one individual and does not permit transferring or sublicensing its data; use an AeroAPI plan that allows distribution to everyone who can access status on this instance. See the [FlightAware Personal License](https://www.flightaware.com/commercial/aeroapi/AeroAPI_Personal_License_Jul2026_v2.pdf) and [AeroAPI plan details](https://www.flightaware.com/commercial/aeroapi/).
 
-To notify a phone, the instance sends the notification token and the text (flight number and what changed) to Expo's push service, which passes it to Apple or Google. Flight status requests go to the selected provider with the flight number, date and airports. Backups are never sent anywhere.
+To notify a phone, the instance sends the notification token and the text (flight number and what changed) to Expo's push service, which passes it to Apple or Google. Flight status requests go to the main provider, and to the backup ones if you turn them on, with the flight number, date and airports. Backups are never sent anywhere.
 
 Backups are readable by whoever runs the server. Use an instance you trust.
 

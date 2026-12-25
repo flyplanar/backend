@@ -6,10 +6,11 @@ import { type Role, type User } from '../accounts.ts';
 import { enforce, HttpError, type Context } from '../context.ts';
 import { readableCode } from '../crypto.ts';
 import { checkHttps } from '../https.ts';
+import type { StatusProviderId } from '../flights/aerodatabox.ts';
 import { providerHttpStatus } from '../flights/status-service.ts';
 import { listSnapshots } from '../maintenance.ts';
 import { OidcError, type OidcSettings } from '../oidc.ts';
-import { SettingError, type SettingKey, type SettingValues } from '../settings.ts';
+import { DEFINITIONS, SettingError, type SettingKey, type SettingValues } from '../settings.ts';
 
 const text = (maxLength: number, minLength = 1) => ({ type: 'string', minLength, maxLength }) as const;
 const body = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
@@ -68,7 +69,7 @@ export function adminRoutes(ctx: Context) {
         uptimeSeconds: Math.round(process.uptime()),
         databaseBytes: size('planar.sqlite') + size('planar.sqlite-wal'),
         snapshots: listSnapshots(ctx.config.dataDir),
-        provider: { configured: ctx.status.configured, ...ctx.flights.providerCalls(now), checks: ctx.watches.state() },
+        provider: { configured: ctx.status.configured, ...ctx.flights.providerCalls(now), checks: ctx.watches.state(), problems: ctx.status.problems() },
         watches: ctx.flights.countWatches(),
       };
     });
@@ -119,10 +120,12 @@ export function adminRoutes(ctx: Context) {
       }
     });
 
-    app.post('/provider/test', async (request, reply) => {
+    app.post<{ Body: { provider: StatusProviderId } }>('/provider/test', {
+      schema: body({ provider: { type: 'string', enum: [...DEFINITIONS.statusProvider.choices] } }),
+    }, async (request, reply) => {
       try {
         const date = new Date(ctx.now()).toISOString().slice(0, 10);
-        await ctx.status.getStatus({ number: 'AF6', date, from: 'CDG', to: 'JFK' }, { userId: request.user!.id, maxAgeMs: 0, automatic: true });
+        await ctx.status.getStatus({ number: 'AF6', date, from: 'CDG', to: 'JFK' }, { userId: request.user!.id, maxAgeMs: 0, automatic: true, only: request.body.provider });
         return reply.code(204).send();
       } catch (error) {
         const mapped = providerHttpStatus(error);

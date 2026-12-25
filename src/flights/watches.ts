@@ -9,6 +9,8 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 const TERMINAL_STATUSES = new Set(['arrived', 'landed', 'cancelled', 'diverted']);
+/** Worth a notification even when no earlier live status is known. */
+const DISRUPTED_STATUSES = new Set(['delayed', 'cancelled', 'diverted']);
 /** The watch is removed this long after the arrival checkpoint, whatever happened. */
 export const ARRIVAL_GRACE_MS = 24 * HOUR;
 /** Rechecks after the (estimated) arrival while the landing is not confirmed; then the watch ends. */
@@ -257,20 +259,22 @@ export class WatchService {
     };
 
     if (report) {
-      const baseline = watch.notified ?? watch.snapshot;
-      if (!baseline) {
+      const previous = watch.notified ?? watch.snapshot;
+      // Nothing live to compare with: the watch began with a timetable, or its first report has expired.
+      const baseline = previous?.timetable && !report.timetable ? null : previous;
+      if (!baseline && !DISRUPTED_STATUSES.has(report.status)) {
         progress.notified = report;
         progress.notifiedAt = result.fetchedAt;
       } else {
-        if (!watch.notified) {
+        if (baseline && !watch.notified) {
           progress.notified = watch.snapshot;
           progress.notifiedAt = watch.snapshotAt;
         }
         // Another source words gates and delays its own way: start again from it, unless the flight is
-        // over, because the watch ends there and nothing later would tell.
-        const sameSource = baseline.provider === report.provider;
-        const over = TERMINAL_STATUSES.has(report.status) && report.status !== baseline.status;
-        const changes = sameSource ? changedFields(baseline, report) : over ? ['status'] : [];
+        // over or newly disrupted, because nothing later would tell.
+        const sameSource = !baseline || baseline.provider === report.provider;
+        const over = (TERMINAL_STATUSES.has(report.status) || DISRUPTED_STATUSES.has(report.status)) && report.status !== baseline?.status;
+        const changes = !baseline ? ['status'] : sameSource ? changedFields(baseline, report) : over ? ['status'] : [];
         if (!sameSource && !over) {
           progress.notified = report;
           progress.notifiedAt = result.fetchedAt;
