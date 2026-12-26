@@ -1,6 +1,6 @@
 services:
   planar:
-    image: ghcr.io/flyplanar/backend:1
+    image: ghcr.io/flyplanar/backend:edge
     container_name: planar
     restart: unless-stopped
     # The log holds visitors' addresses: old lines go away by themselves.

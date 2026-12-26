@@ -133,10 +133,10 @@ docker compose exec planar node src/reset-password.ts you@example.org
 docker compose pull && docker compose up -d
 ```
 
-The `1` tag follows every compatible version. `edge` follows the main branch. Images are built for amd64 and arm64 by GitHub Actions, and you can check where one comes from:
+`compose.yaml` uses `edge`, which follows the main branch: every change that passes the tests, before it is part of a version. To get published versions only, use the `1` tag instead. Images are built for amd64 and arm64 by GitHub Actions, and you can check where one comes from:
 
 ```bash
-gh attestation verify oci://ghcr.io/flyplanar/backend:1 --owner flyplanar
+gh attestation verify oci://ghcr.io/flyplanar/backend:edge --owner flyplanar
 ```
 
 ## Flight data and notifications
