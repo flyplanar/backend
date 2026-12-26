@@ -1,6 +1,6 @@
 {
   "name": "planar-backend",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Self-hosted home for your Planar flights: backup, web logbook, flight status and notifications.",
   "license": "MIT",
   "private": true,
