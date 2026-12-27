@@ -139,6 +139,17 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
 ## Flight status and watches
 
 - `GET /v1/flights/{number}/{date}?from=LIS&to=OPO`: normalized status and its provider's `{ name, url }` attribution, see `/openapi.json`. The administrator selects the main provider: AeroDataBox, FlightAware, or AirLabs. With backup sources on, another one can answer, so the attribution can change from one request to the next; a report never mixes providers.
+- `GET /v1/routes/{from}/{to}/{date}`: the flights of a route on a local departure date, to find the number of one:
+  `{ "flights": [{ "number", "airline", "departureAt", "arrivalAt", "departureLocal", "arrivalLocal", "aircraft" }], "attribution": {…} | null }`.
+  Times are in milliseconds, or `HH:MM` at each airport when the provider gives them. An empty list means no provider lists
+  any; an instance older than this route answers `404`.
+- `GET /v1/flights/{number}/{date}/inbound?from=LIS&to=OPO`: the flight its aircraft makes just before,
+  `{ "report": {…}, "position": {…} | null, "attribution": {…} }`, from the provider that answers for the flight itself.
+  `404` when it is not known; AirLabs never knows it.
+- `GET /v1/flights/{number}/{date}/track?from=LIS&to=OPO`: the path a finished flight flew, `{ "positions": [{ "t", "lat", "lon",
+  "altitudeFt", "groundSpeedKt", "trackDeg" }], "attribution": {…} }`. Only FlightAware has it, else `404`. With another
+  provider, the report’s `aircraft.icao24` lets the app read public ADS-B by itself.
+- Airports are IATA codes, or the ICAO code of an airport without one.
 - `POST /v1/watches`, `DELETE /v1/watches/{id}`: change notifications through Expo Push.
   Creating a watch that exists answers `200` with the same id, so it can be repeated safely.
 - `503 provider_not_configured` when the administrator has not entered a flight data key.
@@ -147,4 +158,4 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
 - `429 provider_rate_limited`: the flight data allowance is used up, also without `Retry-After`. Keep the last status.
 - `400 date_out_of_range` beyond one year in the past or in the future.
 
-AirLabs returns the closest flight for a flight number, so it only matches around the travel date; its free plan has no status, delay, gate or UTC time, so creating a watch answers `422 flight_not_schedulable`. FlightAware gives status, delays and gates from two days before departure; until then, up to a year ahead, the report only has the published times (`status: "scheduled"`). FlightAware AeroAPI Personal is licensed for one individual's personal use and does not permit transferring or sublicensing its data. A shared instance needs a FlightAware plan that authorizes distribution to its connected users; see the [AeroAPI licenses](https://www.flightaware.com/commercial/aeroapi/).
+AirLabs returns the closest flight for a flight number, so it only matches around the travel date; its free plan has no status, delay, gate or UTC time, so creating a watch answers `422 flight_not_schedulable`. Flights more than nine days old are in FlightAware’s history, which only its paid tiers include: without it, the next provider is asked. FlightAware gives status, delays and gates from two days before departure; until then, up to a year ahead, the report only has the published times (`status: "scheduled"`). FlightAware AeroAPI Personal is licensed for one individual's personal use and does not permit transferring or sublicensing its data. A shared instance needs a FlightAware plan that authorizes distribution to its connected users; see the [AeroAPI licenses](https://www.flightaware.com/commercial/aeroapi/).

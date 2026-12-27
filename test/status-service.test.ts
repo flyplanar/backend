@@ -8,7 +8,7 @@ function setup(start: number) {
   const clock = { now: start };
   const network = new FakeNetwork();
   const { store, close } = flightStore();
-  const service = new FlightStatusService(() => provider, store, network.fetch, () => clock.now);
+  const service = new FlightStatusService(() => provider, store, network.fetch, () => clock.now, async () => undefined);
   return { clock, network, store, close, service };
 }
 

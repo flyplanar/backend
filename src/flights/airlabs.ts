@@ -6,6 +6,7 @@
  * status, delay, gate or UTC time, so its flights cannot be watched. Errors come as {"error": {"code", "message"}}.
  */
 import { ProviderError, type FlightStatus, type FlightStatusReport, type ProviderEndpoint, type StatusFetch } from './aerodatabox.ts';
+import type { RouteFlight } from './route-search.ts';
 
 export const AIRLABS_BASE = 'https://airlabs.co/api/v9';
 
@@ -164,4 +165,42 @@ export async function fetchAirLabsStatus(
   if (res.status === 404) return null;
   if (res.status < 200 || res.status >= 300) throw new ProviderError('http', `AirLabs HTTP ${res.status}`);
   return parseAirLabs(await res.json(), { date: options.date, from: options.from, to: options.to }, options.now ?? Date.now());
+}
+
+interface RawAirLabsRoute {
+  flight_iata?: string | null;
+  flight_icao?: string | null;
+  cs_flight_iata?: string | null;
+  dep_time?: string | null;
+  arr_time?: string | null;
+  days?: string[] | null;
+  aircraft_icao?: string | null;
+}
+
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/**
+ * Regular flights of a route on the weekday of a date: GET /routes. A timetable without dates, so a
+ * flight that is out of season can be listed; times are local to each airport.
+ */
+export async function fetchAirLabsRoute(options: { key: string; from: string; to: string; date: string }, get: StatusFetch): Promise<RouteFlight[]> {
+  const param = (side: 'dep' | 'arr', code: string) => `${side}_${code.length === 3 ? 'iata' : 'icao'}=${encodeURIComponent(code)}`;
+  const res = await get(`${AIRLABS_BASE}/routes?${param('dep', options.from)}&${param('arr', options.to)}&api_key=${encodeURIComponent(options.key.trim())}`, {
+    headers: { Accept: 'application/json' },
+  });
+  const body = (await res.json().catch(() => null)) as { error?: { code?: string }; response?: RawAirLabsRoute[] | null } | null;
+  if (body?.error) {
+    const kind = ERRORS[body.error.code ?? ''];
+    if (kind === null) return [];
+    throw new ProviderError(kind ?? 'http', `AirLabs: ${body.error.code ?? 'error'}`, body.error.code === 'minute_limit_exceeded');
+  }
+  if (res.status < 200 || res.status >= 300) throw new ProviderError('http', `AirLabs HTTP ${res.status}`);
+  const weekday = WEEKDAYS[new Date(`${options.date}T00:00:00Z`).getUTCDay()]!;
+  const rows = (body?.response ?? []).filter((x) => !x.days?.length || x.days.includes(weekday));
+  const operated = new Set(rows.filter((x) => !x.cs_flight_iata).map((x) => x.flight_iata));
+  return rows.flatMap((x): RouteFlight[] => {
+    const number = blank(x.flight_iata) ?? blank(x.flight_icao);
+    if (!number || (x.cs_flight_iata && operated.has(x.cs_flight_iata))) return [];
+    return [{ number, airline: null, departureAt: null, arrivalAt: null, departureLocal: blank(x.dep_time), arrivalLocal: blank(x.arr_time), aircraft: blank(x.aircraft_icao) }];
+  });
 }

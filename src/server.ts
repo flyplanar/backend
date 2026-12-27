@@ -33,6 +33,8 @@ export interface ServerOptions {
   inMemory?: boolean;
   fetcher?: typeof fetch;
   now?: () => number;
+  /** Tests only: the clock above does not move by itself. */
+  wait?: (ms: number) => Promise<void>;
   /** Runs flight watches, clean-up and daily snapshots. */
   background?: boolean;
   /** Tests only: replaces the certificate authority. */
@@ -57,7 +59,7 @@ export async function buildServer(options: ServerOptions): Promise<{ app: Fastif
     gateway: settings.get('aerodataboxGateway'),
     monthlyCalls: settings.get('providerMonthlyCalls'),
     dailyCallsPerUser: settings.get('providerDailyCallsPerUser'),
-  }), flights, options.fetcher, now);
+  }), flights, options.fetcher, now, options.wait);
   const watches = new WatchService(flights, status, {
     fetcher: options.fetcher,
     now,

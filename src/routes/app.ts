@@ -23,7 +23,10 @@ const flightFields = {
   number: { type: 'string', minLength: 2, maxLength: 12, pattern: '^[A-Za-z0-9 ]+$' },
   date: { type: 'string', format: 'date' },
 } as const;
-const airport = { type: 'string', pattern: '^[A-Za-z]{3}$' } as const;
+/** IATA code, or the ICAO one of an airport without it. */
+const airport = { type: 'string', pattern: '^[A-Za-z]{3,4}$' } as const;
+const attribution = { type: 'object', required: ['name', 'url'], properties: { name: { type: 'string' }, url: { type: 'string' } } } as const;
+const anyObject = { type: 'object', additionalProperties: true } as const;
 const idList = { type: 'array', maxItems: 5000, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,64}$' } } as const;
 const watchSchema = {
   type: 'object',
@@ -168,28 +171,44 @@ function backupRoutes(ctx: Context) {
 
 function flightRoutes(ctx: Context) {
   return async (app: FastifyInstance) => {
-    const parse = (input: { number: string; date: string; from: string; to: string }) => {
-      const number = normaliseFlightNumber(input.number);
-      if (!number) throw new HttpError(400, 'invalid_flight_number', 'Flight number must be a carrier code followed by 1 to 5 digits');
+    const parseRoute = (input: { date: string; from: string; to: string }) => {
       if (Math.abs(Date.parse(input.date) - ctx.now()) > 366 * DAY) {
         throw new HttpError(400, 'date_out_of_range', 'The date must be within a year');
       }
-      return { number, date: input.date, from: input.from.toUpperCase(), to: input.to.toUpperCase() };
+      return { date: input.date, from: input.from.toUpperCase(), to: input.to.toUpperCase() };
     };
+    const parse = (input: { number: string; date: string; from: string; to: string }) => {
+      const number = normaliseFlightNumber(input.number);
+      if (!number) throw new HttpError(400, 'invalid_flight_number', 'Flight number must be a carrier code followed by 1 to 5 digits');
+      return { number, ...parseRoute(input) };
+    };
+    /** Provider errors never reach the phone as they are: they could name the key. */
+    const asked = async <T>(answer: Promise<T>): Promise<T> => {
+      try {
+        return await answer;
+      } catch (error) {
+        const mapped = providerHttpStatus(error);
+        throw new HttpError(mapped.status, mapped.code, mapped.message);
+      }
+    };
+    const flightRequest = {
+      params: { type: 'object', required: ['number', 'date'], properties: flightFields },
+      querystring: { type: 'object', required: ['from', 'to'], properties: { from: airport, to: airport } },
+    } as const;
+    type FlightRequest = { Params: { number: string; date: string }; Querystring: { from: string; to: string } };
 
-    app.get<{ Params: { number: string; date: string }; Querystring: { from: string; to: string } }>('/flights/:number/:date', {
+    app.get<FlightRequest>('/flights/:number/:date', {
       schema: {
         tags: ['Flights'],
         summary: 'Get normalized flight status',
-        params: { type: 'object', required: ['number', 'date'], properties: flightFields },
-        querystring: { type: 'object', required: ['from', 'to'], properties: { from: airport, to: airport } },
+        ...flightRequest,
         response: {
           200: {
             type: 'object',
             required: ['report', 'attribution'],
             properties: {
-              report: { type: 'object', additionalProperties: true },
-              attribution: { type: 'object', required: ['name', 'url'], properties: { name: { type: 'string' }, url: { type: 'string' } } },
+              report: anyObject,
+              attribution,
             },
           },
           ...errors,
@@ -197,16 +216,65 @@ function flightRoutes(ctx: Context) {
       },
     }, async (request, reply) => {
       const query = parse({ ...request.params, ...request.query });
-      let result;
-      try {
-        result = await ctx.status.getStatus(query, { userId: request.user!.id, allowStale: true });
-      } catch (error) {
-        const mapped = providerHttpStatus(error);
-        throw new HttpError(mapped.status, mapped.code, mapped.message);
-      }
+      const result = await asked(ctx.status.getStatus(query, { userId: request.user!.id, allowStale: true }));
       reply.header('X-Planar-Cache', result.stale ? 'STALE' : result.cached ? 'HIT' : 'MISS');
       if (!result.report) throw new HttpError(404, 'flight_not_found', 'No matching flight was found');
       return { report: result.report, attribution: STATUS_PROVIDER_INFO[result.report.provider] };
+    });
+
+    app.get<FlightRequest>('/flights/:number/:date/inbound', {
+      schema: {
+        tags: ['Flights'],
+        summary: 'Get the previous flight of the aircraft',
+        ...flightRequest,
+        response: {
+          200: {
+            type: 'object',
+            required: ['report', 'position', 'attribution'],
+            properties: { report: anyObject, position: { ...anyObject, nullable: true }, attribution },
+          },
+          ...errors,
+        },
+      },
+    }, async (request) => {
+      const inbound = await asked(ctx.status.getInbound(parse({ ...request.params, ...request.query }), { userId: request.user!.id, allowStale: true }));
+      if (!inbound) throw new HttpError(404, 'flight_not_found', 'The previous flight of this aircraft is not known');
+      return { ...inbound, attribution: STATUS_PROVIDER_INFO[inbound.report.provider] };
+    });
+
+    app.get<FlightRequest>('/flights/:number/:date/track', {
+      schema: {
+        tags: ['Flights'],
+        summary: 'Get the path a finished flight flew',
+        ...flightRequest,
+        response: {
+          200: { type: 'object', required: ['positions', 'attribution'], properties: { positions: { type: 'array', items: anyObject }, attribution } },
+          ...errors,
+        },
+      },
+    }, async (request) => {
+      const positions = await asked(ctx.status.getTrack(parse({ ...request.params, ...request.query }), { userId: request.user!.id, allowStale: true }));
+      if (!positions) throw new HttpError(404, 'track_not_found', 'The path of this flight is not known');
+      return { positions, attribution: STATUS_PROVIDER_INFO.flightaware };
+    });
+
+    app.get<{ Params: { from: string; to: string; date: string } }>('/routes/:from/:to/:date', {
+      schema: {
+        tags: ['Flights'],
+        summary: 'List the flights of a route on a day',
+        params: { type: 'object', required: ['from', 'to', 'date'], properties: { from: airport, to: airport, date: flightFields.date } },
+        response: {
+          200: {
+            type: 'object',
+            required: ['flights', 'attribution'],
+            properties: { flights: { type: 'array', items: anyObject }, attribution: { ...attribution, nullable: true } },
+          },
+          ...errors,
+        },
+      },
+    }, async (request) => {
+      const found = await asked(ctx.status.searchRoute(parseRoute(request.params), { userId: request.user!.id, allowStale: true }));
+      return { flights: found?.flights ?? [], attribution: found && STATUS_PROVIDER_INFO[found.provider] };
     });
 
     app.post<{ Body: { number: string; date: string; from: string; to: string; expoPushToken: string; locale?: 'en' | 'fr' } }>('/watches', {

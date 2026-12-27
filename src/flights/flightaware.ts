@@ -5,7 +5,9 @@
  * x-apikey, times in ISO UTC, delays in seconds. The query window is limited to 10 days back and
  * 2 days ahead; further out, GET /schedules gives the published times up to a year ahead.
  */
+import { isPlace, type AircraftPosition } from './aircraft-position.ts';
 import { ProviderError, type FlightStatus, type FlightStatusReport, type ProviderEndpoint, type StatusFetch } from './aerodatabox.ts';
+import type { RouteFlight } from './route-search.ts';
 
 export const FLIGHTAWARE_BASE = 'https://aeroapi.flightaware.com/aeroapi';
 
@@ -24,6 +26,8 @@ interface RawAirport {
   timezone?: string | null;
 }
 interface RawFlight {
+  fa_flight_id?: string | null;
+  inbound_fa_flight_id?: string | null;
   ident?: string;
   ident_iata?: string | null;
   operator_iata?: string | null;
@@ -157,7 +161,10 @@ export function parseFlightAware(
     const out = x.scheduled_out ?? x.scheduled_off;
     return !!out && wallClock(out, x.origin?.timezone)?.date === match.date;
   });
-  if (!f) return null;
+  return f ? flightAwareReport(f, fetchedAt) : null;
+}
+
+function flightAwareReport(f: RawFlight, fetchedAt: number): FlightStatusReport {
   const { status, mayBeCancelled } = statusOf(f);
   const departure = endpoint(
     f.origin,
@@ -183,6 +190,7 @@ export function parseFlightAware(
     departure,
     arrival,
     aircraft: f.registration || f.aircraft_type ? { registration: blank(f.registration), modelName: blank(f.aircraft_type) } : null,
+    refs: { flight: blank(f.fa_flight_id), inbound: blank(f.inbound_fa_flight_id) },
     delayMinutes: minutes(f.departure_delay),
     arrivalDelayMinutes: minutes(f.arrival_delay),
     mayBeCancelled,
@@ -324,4 +332,107 @@ async function fetchLeg(
   if (res.status === 404) return null;
   assertOk(res.status);
   return parseFlightAware(await res.json(), { date: options.date, from: options.from, to: options.to }, now);
+}
+
+const keyed = (key: string) => ({ Accept: 'application/json', 'x-apikey': key.trim() });
+
+/**
+ * A finished flight older than GET /flights covers: GET /history/flights, back to 2011. Not part of
+ * the Personal tier, whose keys are answered 401 or 403.
+ */
+export async function fetchFlightAwareHistory(
+  options: { key: string; flightNumber: string; date: string; from?: string | null; to?: string | null; now?: number },
+  get: StatusFetch,
+): Promise<FlightStatusReport | null> {
+  const now = options.now ?? Date.now();
+  const day = Date.parse(`${options.date}T00:00:00Z`);
+  if (!Number.isFinite(day) || day < Date.UTC(2011, 0, 2)) return null;
+  const ident = options.flightNumber.replace(/\s+/g, '').toUpperCase();
+  const end = Math.min(day + 2 * DAY, now - 60_000);
+  const range = `start=${encodeURIComponent(stamp(day - DAY))}&end=${encodeURIComponent(stamp(end))}`;
+  const res = await get(`${FLIGHTAWARE_BASE}/history/flights/${encodeURIComponent(ident)}?ident_type=designator&${range}`, { headers: keyed(options.key) });
+  if (res.status === 404) return null;
+  assertOk(res.status);
+  return parseFlightAware(await res.json(), { date: options.date, from: options.from, to: options.to }, now);
+}
+
+/** A flight by FlightAware's own id, such as the previous one of an aircraft (`refs.inbound`). */
+export async function fetchFlightAwareById(key: string, id: string, get: StatusFetch, now = Date.now()): Promise<FlightStatusReport | null> {
+  const res = await get(`${FLIGHTAWARE_BASE}/flights/${encodeURIComponent(id)}?ident_type=fa_flight_id`, { headers: keyed(key) });
+  if (res.status === 404) return null;
+  assertOk(res.status);
+  const flight = ((await res.json()) as { flights?: RawFlight[] } | null)?.flights?.[0];
+  return flight ? flightAwareReport(flight, now) : null;
+}
+
+interface RawPosition {
+  latitude?: number;
+  longitude?: number;
+  altitude?: number | null;
+  groundspeed?: number | null;
+  heading?: number | null;
+  timestamp?: string;
+}
+
+function positionOf(p: RawPosition | null | undefined): AircraftPosition | null {
+  const at = Date.parse(p?.timestamp ?? '');
+  if (!p || !Number.isFinite(at) || !isPlace(p.latitude, p.longitude)) return null;
+  return {
+    t: at,
+    lat: p.latitude!,
+    lon: p.longitude!,
+    // Hundreds of feet.
+    altitudeFt: typeof p.altitude === 'number' ? p.altitude * 100 : null,
+    groundSpeedKt: typeof p.groundspeed === 'number' ? p.groundspeed : null,
+    trackDeg: typeof p.heading === 'number' ? p.heading : null,
+  };
+}
+
+/** Latest position of a flight, by FlightAware's id. */
+export async function fetchFlightAwarePosition(key: string, id: string, get: StatusFetch): Promise<AircraftPosition | null> {
+  const res = await get(`${FLIGHTAWARE_BASE}/flights/${encodeURIComponent(id)}/position`, { headers: keyed(key) });
+  if (res.status === 404) return null;
+  assertOk(res.status);
+  return positionOf(((await res.json()) as { last_position?: RawPosition } | null)?.last_position);
+}
+
+/** The path a flight flew, by FlightAware's id. `history` reaches past ten days, on the paid tiers. */
+export async function fetchFlightAwareTrack(key: string, id: string, history: boolean, get: StatusFetch): Promise<AircraftPosition[]> {
+  const res = await get(`${FLIGHTAWARE_BASE}${history ? '/history' : ''}/flights/${encodeURIComponent(id)}/track`, { headers: keyed(key) });
+  if (res.status === 404) return [];
+  assertOk(res.status);
+  const positions = ((await res.json()) as { positions?: RawPosition[] } | null)?.positions;
+  return Array.isArray(positions) ? positions.flatMap((p) => positionOf(p) ?? []) : [];
+}
+
+/** Every published departure of a route on a local date, up to a year ahead: GET /schedules without a number. */
+export async function fetchFlightAwareRoute(
+  options: { key: string; from: string; to: string; date: string; now: number },
+  get: StatusFetch,
+): Promise<RouteFlight[]> {
+  const day = Date.parse(`${options.date}T00:00:00Z`);
+  if (!Number.isFinite(day) || day > options.now + TIMETABLE_LIMIT_MS) return [];
+  const headers = keyed(options.key);
+  const range = `${encodeURIComponent(stamp(day - 14 * 3600_000))}/${encodeURIComponent(stamp(day + 1.5 * DAY))}`;
+  // Codeshares are left out: the same aircraft would be listed under every partner's number.
+  const q = `origin=${encodeURIComponent(options.from)}&destination=${encodeURIComponent(options.to)}&include_codeshares=false&max_pages=3`;
+  const res = await get(`${FLIGHTAWARE_BASE}/schedules/${range}?${q}`, { headers });
+  if (res.status === 404) return [];
+  assertOk(res.status);
+  const scheduled = ((await res.json()) as { scheduled?: RawScheduled[] } | null)?.scheduled;
+  if (!Array.isArray(scheduled)) throw new ProviderError('format', 'unexpected FlightAware response');
+  const first = scheduled.find((x) => iso(x?.scheduled_out));
+  if (!first) return [];
+  // The timetable is in UTC: which departures are on that date depends on the airport's zone.
+  const zone = await airportZone(blank(first.origin_icao) ?? options.from, headers, get);
+  return scheduled.flatMap((x): RouteFlight[] => {
+    const departure = iso(x?.scheduled_out);
+    const arrival = iso(x?.scheduled_in);
+    const number = blank(x?.ident_iata) ?? blank(x?.ident_icao) ?? blank(x?.ident);
+    if (!number || !departure || wallClock(departure, zone)?.date !== options.date) return [];
+    return [{
+      number, airline: null, departureAt: Date.parse(departure), arrivalAt: arrival ? Date.parse(arrival) : null,
+      departureLocal: null, arrivalLocal: null, aircraft: blank(x.aircraft_type),
+    }];
+  });
 }

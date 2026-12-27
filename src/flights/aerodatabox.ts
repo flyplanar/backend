@@ -29,7 +29,7 @@ export type AeroDataBoxGateway = 'rapidapi' | 'apimarket' | 'direct';
 export const AERODATABOX_GATEWAYS: readonly AeroDataBoxGateway[] = ['rapidapi', 'apimarket', 'direct'];
 export const AERODATABOX_URL = 'https://aerodatabox.com';
 
-const GATEWAYS: Record<AeroDataBoxGateway, { base: string; headers: (key: string) => Record<string, string> }> = {
+export const AERODATABOX_GATEWAY_CONFIG: Record<AeroDataBoxGateway, { base: string; headers: (key: string) => Record<string, string> }> = {
   rapidapi: {
     base: 'https://aerodatabox.p.rapidapi.com',
     headers: (key) => ({ 'X-RapidAPI-Key': key, 'X-RapidAPI-Host': 'aerodatabox.p.rapidapi.com' }),
@@ -57,7 +57,10 @@ export interface FlightStatusReport {
   rawStatus: string;
   departure: ProviderEndpoint;
   arrival: ProviderEndpoint;
-  aircraft: { registration: string | null; modelName: string | null } | null;
+  /** `icao24` lets the app read the path the aircraft flew from public ADS-B. */
+  aircraft: { registration: string | null; modelName: string | null; icao24?: string | null } | null;
+  /** The provider's own ids of this flight and of the one its aircraft flies before it. */
+  refs?: { flight: string | null; inbound: string | null };
   /** Departure delay from the best estimate (minutes, negative = early), or null. */
   delayMinutes: number | null;
   /** Arrival delay from the best estimate (minutes, negative = early), or null. */
@@ -89,7 +92,7 @@ export function aeroDataBoxRequest(
   flightNumber: string,
   date: string,
 ): { url: string; headers: Record<string, string> } {
-  const g = GATEWAYS[gateway];
+  const g = AERODATABOX_GATEWAY_CONFIG[gateway];
   const number = flightNumber.replace(/\s+/g, '').toUpperCase();
   return {
     url: `${g.base}/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=false&dateLocalRole=Departure`,
@@ -129,7 +132,16 @@ interface RawMovement {
   gate?: string | null;
   baggageBelt?: string | null;
 }
-interface RawFlight {
+interface RawLocation {
+  lat?: number;
+  lon?: number;
+  altitude?: { feet?: number };
+  groundSpeed?: { kt?: number };
+  trueTrack?: { deg?: number };
+  reportedAtUtc?: string;
+}
+
+export interface RawAeroDataBoxFlight {
   number?: string;
   status?: string;
   lastUpdatedUtc?: string;
@@ -137,7 +149,8 @@ interface RawFlight {
   departure?: RawMovement;
   arrival?: RawMovement;
   airline?: { name?: string; iata?: string | null; icao?: string | null };
-  aircraft?: { reg?: string | null; model?: string | null };
+  aircraft?: { reg?: string | null; modeS?: string | null; model?: string | null };
+  location?: RawLocation | null;
 }
 
 /** AeroDataBox dates look like "2026-12-20 09:30Z" or "2026-12-20 10:30+01:00": normalise to ISO. */
@@ -166,8 +179,8 @@ function endpoint(m: RawMovement | undefined, arrived: boolean): ProviderEndpoin
     gate: blank(m?.gate),
     checkInDesk: blank(m?.checkInDesk),
     baggageBelt: blank(m?.baggageBelt),
-    // Once the movement happened, the revised time is the actual one.
-    gateTime: { scheduled, estimated, actual: arrived ? estimated : null },
+    // Once the movement happened, the revised time is the actual one; a predicted time never is.
+    gateTime: { scheduled, estimated, actual: arrived ? normaliseTime(m?.revisedTime?.utc) : null },
     runwayTime: { scheduled: null, estimated: null, actual: runway },
     scheduledLocal: clock(m?.scheduledTime?.local),
     estimatedLocal: clock(estimatedRaw?.local),
@@ -183,11 +196,13 @@ const sameAirport = (m: RawMovement | undefined, code: string | null | undefined
  */
 export function parseAeroDataBox(body: unknown, match: { from?: string | null; to?: string | null } = {}, fetchedAt = Date.now()): FlightStatusReport | null {
   if (!Array.isArray(body)) throw new ProviderError('format', 'unexpected AeroDataBox response');
-  const flights = (body as RawFlight[])
+  const flights = (body as RawAeroDataBoxFlight[])
     .filter((f) => f && sameAirport(f.departure, match.from) && sameAirport(f.arrival, match.to))
     .sort((a, b) => Number(b.codeshareStatus === 'IsOperator') - Number(a.codeshareStatus === 'IsOperator'));
-  const f = flights[0];
-  if (!f) return null;
+  return flights[0] ? aeroDataBoxReport(flights[0], fetchedAt) : null;
+}
+
+export function aeroDataBoxReport(f: RawAeroDataBoxFlight, fetchedAt: number): FlightStatusReport {
   const status = STATUS[f.status ?? 'Unknown'] ?? 'unknown';
   const departure = endpoint(f.departure, DEPARTED.has(status));
   const arrival = endpoint(f.arrival, status === 'arrived');
@@ -203,7 +218,7 @@ export function parseAeroDataBox(body: unknown, match: { from?: string | null; t
     rawStatus: f.status ?? 'Unknown',
     departure,
     arrival,
-    aircraft: f.aircraft && (f.aircraft.reg || f.aircraft.model) ? { registration: blank(f.aircraft.reg), modelName: blank(f.aircraft.model) } : null,
+    aircraft: f.aircraft && (f.aircraft.reg || f.aircraft.model) ? { registration: blank(f.aircraft.reg), modelName: blank(f.aircraft.model), icao24: blank(f.aircraft.modeS)?.toLowerCase() ?? null } : null,
     delayMinutes: delay(departure),
     arrivalDelayMinutes: delay(arrival),
     mayBeCancelled: f.status === 'CanceledUncertain',
@@ -214,6 +229,12 @@ export function parseAeroDataBox(body: unknown, match: { from?: string | null; t
 
 export type StatusFetch = (url: string, init: { headers: Record<string, string> }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
+export function assertAeroDataBoxOk(status: number): void {
+  if (status === 401 || status === 403) throw new ProviderError('auth', `AeroDataBox rejected the key (HTTP ${status})`);
+  if (status === 429) throw new ProviderError('quota', 'AeroDataBox quota or rate limit reached (HTTP 429)');
+  if (status < 200 || status >= 300) throw new ProviderError('http', `AeroDataBox HTTP ${status}`);
+}
+
 /** Fetch and parse; null when the provider knows no such flight on that day. */
 export async function fetchAeroDataBoxStatus(
   options: { gateway: AeroDataBoxGateway; key: string; flightNumber: string; date: string; from?: string | null; to?: string | null },
@@ -222,8 +243,6 @@ export async function fetchAeroDataBoxStatus(
   const { url, headers } = aeroDataBoxRequest(options.gateway, options.key, options.flightNumber, options.date);
   const res = await get(url, { headers });
   if (res.status === 204 || res.status === 404) return null;
-  if (res.status === 401 || res.status === 403) throw new ProviderError('auth', `AeroDataBox rejected the key (HTTP ${res.status})`);
-  if (res.status === 429) throw new ProviderError('quota', 'AeroDataBox quota or rate limit reached (HTTP 429)');
-  if (res.status < 200 || res.status >= 300) throw new ProviderError('http', `AeroDataBox HTTP ${res.status}`);
+  assertAeroDataBoxOk(res.status);
   return parseAeroDataBox(await res.json(), { from: options.from, to: options.to });
 }
