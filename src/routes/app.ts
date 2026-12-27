@@ -204,7 +204,9 @@ function flightRoutes(ctx: Context) {
 
     // Every answer about a flight tells what is left, errors included: the phone never has to ask.
     app.addHook('onSend', async (request, reply) => {
-      const { day, month } = ctx.status.usage(request.user!.id);
+      // Refused or redirected before the account was known.
+      if (!request.user) return;
+      const { day, month } = ctx.status.usage(request.user.id);
       const count = (name: string, { used, limit }: typeof day) => `${name}=${used}${limit === null ? '' : `/${limit}`}`;
       reply.header('X-Planar-Usage', `${count('day', day)}, ${count('month', month)}`);
     });

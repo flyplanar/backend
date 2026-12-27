@@ -127,9 +127,12 @@ export function freshnessTtl(report: FlightStatusReport | null, now: number): nu
   return 12 * HOUR;
 }
 
+/** Changes with what a cached report holds: one kept by an older version would lack its references. */
+const CACHE_VERSION = 2;
+
 function cacheKeyOf(source: Pick<ProviderSettings, 'provider' | 'gateway' | 'key'>, id: readonly string[]): string {
   const keyFingerprint = createHash('sha256').update(source.key).digest('hex');
-  return createHash('sha256').update([source.provider, source.gateway, keyFingerprint, ...id].join('|')).digest('hex');
+  return createHash('sha256').update([CACHE_VERSION, source.provider, source.gateway, keyFingerprint, ...id].join('|')).digest('hex');
 }
 
 const flightId = (query: FlightQuery) => [query.number, query.date, query.from, query.to] as const;
@@ -137,6 +140,8 @@ const flightId = (query: FlightQuery) => [query.number, query.date, query.from, 
 /** GET /flights of FlightAware reaches ten days back; older flights are in its history, on its paid tiers. */
 const FLIGHTAWARE_RECENT_DAYS = 9;
 const isOld = (date: string, now: number) => Math.floor((now - Date.parse(`${date}T00:00:00Z`)) / DAY) > FLIGHTAWARE_RECENT_DAYS;
+
+const HISTORY_REST_MS = 6 * HOUR;
 
 /** A timetable hardly moves in a day. */
 const ROUTE_TTL_MS = 12 * HOUR;
@@ -169,8 +174,8 @@ export class FlightStatusService {
   /** Providers left alone for a while, by provider and key: a new key starts afresh. */
   private readonly resting = new Map<string, { until: number; error: ProviderError }>();
 
-  /** FlightAware keys without the paid history: its refusal says nothing about the key itself. */
-  private readonly withoutHistory = new Set<string>();
+  /** FlightAware keys without the paid history, and until when: its refusal says nothing about the key itself, and the plan may change. */
+  private readonly withoutHistory = new Map<string, number>();
   private readonly wait: (ms: number) => Promise<void>;
   private nextAeroDataBoxAt = 0;
 
@@ -288,12 +293,12 @@ export class FlightStatusService {
   private async withHistory<T>(source: ProviderSettings, history: boolean, run: () => Promise<T | null>): Promise<T | null> {
     if (!history) return run();
     const id = sourceKey(source);
-    if (this.withoutHistory.has(id)) return null;
+    if (this.now() < (this.withoutHistory.get(id) ?? 0)) return null;
     try {
       return await run();
     } catch (error) {
       if (!(error instanceof ProviderError) || error.kind !== 'auth') throw error;
-      this.withoutHistory.add(id);
+      this.withoutHistory.set(id, this.now() + HISTORY_REST_MS);
       return null;
     }
   }

@@ -26,7 +26,7 @@ const day = (time: number) => new Date(time - new Date(time).getTimezoneOffset()
 /** Block time guessed from the distance: 30 min of climb, approach and taxi, then 830 km/h. */
 const estimate = (meters: number) => 1800 + meters / 230;
 
-/** A cancelled flight was not flown: like the app, the logbook leaves it out. */
+/** A cancelled flight was not flown, unless a track says otherwise: like the app, the logbook leaves it out. */
 export function buildTrips(library: Library): { trips: Trip[]; trash: Trip[] } {
   const today = day(Date.now());
   const byFlight = Map.groupBy(library.tracks.filter((t) => !t.simulated && t.flightId), (t) => t.flightId!);
@@ -62,7 +62,7 @@ export function buildTrips(library: Library): { trips: Trip[]; trash: Trip[] } {
     });
   }
   all.sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1));
-  return { trips: all.filter((t) => t.deletedAt === null && !t.flight?.cancelled_at), trash: all.filter((t) => t.deletedAt !== null) };
+  return { trips: all.filter((t) => t.deletedAt === null && !(t.flight?.cancelled_at && t.tracks.length === 0)), trash: all.filter((t) => t.deletedAt !== null) };
 }
 
 export const flightNumber = (flight: FlightData | null) => (flight?.number ? `${flight.carrier ?? ''} ${flight.number}`.trim() : null);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startInstance } from './harness.ts';
 import { flightBody, HOUR, jsonResponse, MINUTE } from './helpers.ts';
+import { buildTrips } from '../web/src/trips.ts';
 
 const departureAt = Date.parse('2026-12-24T09:00:00Z');
 const DAY = 24 * HOUR;
@@ -133,6 +134,10 @@ test('an old flight is read from the history; a plan without it leaves the key i
     assert.equal((await h.phone.send('GET', `/v1/flights/TP125/2026-12-24${ROUTE}`)).statusCode, 404);
     assert.equal(h.network.providerCalls, calls);
     assert.deepEqual((await h.admin.get('/api/admin/status')).json().provider.problems, []);
+    // The plan was upgraded since, with the same key.
+    refused = false;
+    h.clock.now += 7 * HOUR;
+    assert.equal((await h.phone.send('GET', `/v1/flights/TP125/2026-12-24${ROUTE}`)).statusCode, 200);
   } finally {
     await h.close();
   }
@@ -172,4 +177,23 @@ test('the phone is told what is used and allowed, also when the limit is reached
   } finally {
     await h.close();
   }
+});
+
+test('a phone without a valid token gets the documented refusal, not a failure of the usage header', async () => {
+  const h = await instance({ aerodataboxKey: 'adb-key', aerodataboxGateway: 'direct' });
+  try {
+    for (const url of [FLIGHT + ROUTE, '/v1/usage']) {
+      const refused = await h.app.inject({ url, headers: { authorization: 'Bearer unknown' } });
+      assert.deepEqual([refused.statusCode, refused.json().error, refused.headers['x-planar-usage']], [401, 'unauthorized', undefined]);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test('the web logbook leaves out a cancelled flight, unless it was recorded', () => {
+  const data = { departure_date: '2026-12-01', dep_lat: 43.7, dep_lon: 7.2, arr_lat: 48.7, arr_lon: 2.4, cancelled_at: 5 };
+  const track = { id: 't', flightId: 'f', startedAt: 1, endedAt: 2, simulated: false, summary: null, preview: [], deletedAt: null };
+  const trips = (tracks: object[]) => buildTrips({ flights: [{ id: 'f', data, deletedAt: null }], tracks } as never).trips.length;
+  assert.deepEqual([trips([]), trips([track])], [0, 1]);
 });
