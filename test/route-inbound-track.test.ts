@@ -1,4 +1,4 @@
-/** Finding a flight by its route, the previous flight of its aircraft and the path it flew. */
+/** Finding a flight by its route, the previous flight of its aircraft, the path it flew, and what is left to spend. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startInstance } from './harness.ts';
@@ -13,7 +13,7 @@ const ROUTE = '?from=LIS&to=OPO';
 async function instance(settings: object, now = departureAt - 3 * HOUR) {
   const h = await startInstance({ now });
   await h.admin.patch('/api/admin/settings', settings);
-  return { ...h, phone: await h.phone(h.admin) };
+  return { ...h, newPhone: h.phone, phone: await h.phone(h.admin) };
 }
 
 const faFlight = (over: object = {}) => ({
@@ -149,6 +149,26 @@ test('after landing, the gate time is asked for again within minutes', async () 
     assert.equal((await h.phone.send('GET', FLIGHT + ROUTE)).json().report.status, 'arrived');
     h.clock.now += 2 * HOUR;
     assert.equal((await h.phone.send('GET', FLIGHT + ROUTE)).headers['x-planar-cache'], 'HIT');
+  } finally {
+    await h.close();
+  }
+});
+
+test('the phone is told what is used and allowed, also when the limit is reached', async () => {
+  const h = await instance({ aerodataboxKey: 'adb-key', aerodataboxGateway: 'direct', providerDailyCallsPerUser: 2, providerMonthlyCalls: 0 });
+  try {
+    h.network.provider = () => jsonResponse(flightBody({ departureAt }));
+    const url = (n: number) => `/v1/flights/TP${n}/2026-12-24${ROUTE}`;
+    assert.equal((await h.phone.send('GET', url(1))).headers['x-planar-usage'], 'day=1/2, month=1');
+    // From the cache: nothing is spent.
+    assert.equal((await h.phone.send('GET', url(1))).headers['x-planar-usage'], 'day=1/2, month=1');
+    await h.phone.send('GET', url(2));
+    const refused = await h.phone.send('GET', url(3));
+    assert.deepEqual([refused.statusCode, refused.headers['x-planar-usage']], [429, 'day=2/2, month=2']);
+    // The day is each account's own; the month is everyone's.
+    assert.deepEqual((await h.phone.send('GET', '/v1/usage')).json(), { day: { used: 2, limit: 2 }, month: { used: 2, limit: null } });
+    const bob = await h.newPhone(await h.member('bob@example.org'));
+    assert.deepEqual((await bob.send('GET', '/v1/usage')).json(), { day: { used: 0, limit: 2 }, month: { used: 2, limit: null } });
   } finally {
     await h.close();
   }

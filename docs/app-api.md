@@ -149,6 +149,10 @@ Backup routes accept 600 requests per minute and per device; the others 60. Beyo
 - `GET /v1/flights/{number}/{date}/track?from=LIS&to=OPO`: the path a finished flight flew, `{ "positions": [{ "t", "lat", "lon",
   "altitudeFt", "groundSpeedKt", "trackDeg" }], "attribution": {…} }`. Only FlightAware has it, else `404`. With another
   provider, the report’s `aircraft.icao24` lets the app read public ADS-B by itself.
+- `GET /v1/usage`: provider requests used and allowed, `{ "day": { "used": 3, "limit": 30 }, "month": { "used": 45, "limit": 200 } }`.
+  `day` is for the account, since midnight UTC; `month` is for the whole instance. `limit` is `null` without one. The routes
+  of this section, errors included, say the same in a header: `X-Planar-Usage: day=3/30, month=45/200`, without the slash
+  when there is no limit. Answers from the cache are not counted.
 - Airports are IATA codes, or the ICAO code of an airport without one.
 - `POST /v1/watches`, `DELETE /v1/watches/{id}`: change notifications through Expo Push.
   Creating a watch that exists answers `200` with the same id, so it can be repeated safely.

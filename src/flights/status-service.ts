@@ -75,6 +75,14 @@ export interface ProviderSettings {
   dailyCallsPerUser: number;
 }
 
+/** Provider requests counted by this instance; a null limit means there is none. */
+export interface UsageLimits {
+  /** Those of one account since midnight UTC, its watches included. */
+  day: { used: number; limit: number | null };
+  /** Those of everyone since the first of the month, UTC. */
+  month: { used: number; limit: number | null };
+}
+
 /** A limit set on this instance, not one of the provider's. */
 class BudgetError extends ProviderError {
   constructor(message: string) {
@@ -191,6 +199,16 @@ export class FlightStatusService {
       const rest = this.resting.get(sourceKey(source));
       return rest && rest.until > now ? [{ provider: source.provider, reason: rest.error.kind === 'auth' ? 'auth' as const : 'quota' as const }] : [];
     });
+  }
+
+  /** What an account has used and may still use, so that the phone can show it and pace itself. */
+  usage(userId: string): UsageLimits {
+    const now = this.now();
+    const { monthlyCalls, dailyCallsPerUser } = this.provider();
+    return {
+      day: { used: this.store.providerCalls(now, userId).today, limit: dailyCallsPerUser || null },
+      month: { used: this.store.providerCalls(now).month, limit: monthlyCalls || null },
+    };
   }
 
   cacheKey(query: FlightQuery): string {

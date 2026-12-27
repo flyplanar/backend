@@ -26,6 +26,11 @@ const flightFields = {
 /** IATA code, or the ICAO one of an airport without it. */
 const airport = { type: 'string', pattern: '^[A-Za-z]{3,4}$' } as const;
 const attribution = { type: 'object', required: ['name', 'url'], properties: { name: { type: 'string' }, url: { type: 'string' } } } as const;
+const usageCount = {
+  type: 'object',
+  required: ['used', 'limit'],
+  properties: { used: { type: 'integer' }, limit: { type: 'integer', nullable: true } },
+} as const;
 const anyObject = { type: 'object', additionalProperties: true } as const;
 const idList = { type: 'array', maxItems: 5000, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,64}$' } } as const;
 const watchSchema = {
@@ -196,6 +201,21 @@ function flightRoutes(ctx: Context) {
       querystring: { type: 'object', required: ['from', 'to'], properties: { from: airport, to: airport } },
     } as const;
     type FlightRequest = { Params: { number: string; date: string }; Querystring: { from: string; to: string } };
+
+    // Every answer about a flight tells what is left, errors included: the phone never has to ask.
+    app.addHook('onSend', async (request, reply) => {
+      const { day, month } = ctx.status.usage(request.user!.id);
+      const count = (name: string, { used, limit }: typeof day) => `${name}=${used}${limit === null ? '' : `/${limit}`}`;
+      reply.header('X-Planar-Usage', `${count('day', day)}, ${count('month', month)}`);
+    });
+
+    app.get('/usage', {
+      schema: {
+        tags: ['Flights'],
+        summary: 'Provider requests used and allowed',
+        response: { 200: { type: 'object', required: ['day', 'month'], properties: { day: usageCount, month: usageCount } }, 401: errorSchema, 429: errorSchema },
+      },
+    }, async (request) => ctx.status.usage(request.user!.id));
 
     app.get<FlightRequest>('/flights/:number/:date', {
       schema: {
