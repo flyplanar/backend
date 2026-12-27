@@ -57,6 +57,10 @@ export interface FlightData {
   number: string | null;
   departure_date: string;
   departure_at?: number | null;
+  /** Real gate times (ms), once the flight is over. */
+  dep_actual_at?: number | null;
+  arr_actual_at?: number | null;
+  cancelled_at?: number | null;
   dep_code: string;
   dep_name: string;
   dep_lat: number;

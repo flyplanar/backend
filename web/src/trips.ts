@@ -26,6 +26,7 @@ const day = (time: number) => new Date(time - new Date(time).getTimezoneOffset()
 /** Block time guessed from the distance: 30 min of climb, approach and taxi, then 830 km/h. */
 const estimate = (meters: number) => 1800 + meters / 230;
 
+/** A cancelled flight was not flown: like the app, the logbook leaves it out. */
 export function buildTrips(library: Library): { trips: Trip[]; trash: Trip[] } {
   const today = day(Date.now());
   const byFlight = Map.groupBy(library.tracks.filter((t) => !t.simulated && t.flightId), (t) => t.flightId!);
@@ -38,7 +39,8 @@ export function buildTrips(library: Library): { trips: Trip[]; trash: Trip[] } {
     const direct = distance(from, to);
     const recorded = tracks.reduce((sum, t) => sum + (t.summary?.distanceM ?? 0), 0);
     const airborne = tracks.reduce((sum, t) => sum + (t.summary?.airborneS ?? 0), 0);
-    const known = airborne || (data.duration_min ?? 0) * 60;
+    const flown = data.dep_actual_at && data.arr_actual_at ? Math.max(0, data.arr_actual_at - data.dep_actual_at) / 1000 : 0;
+    const known = airborne || flown || (data.duration_min ?? 0) * 60;
     return {
       id, href: `/flights/${id}`, flight: data, tracks, date: data.departure_date,
       sortKey: `${data.departure_date} ${String(data.departure_at ?? tracks[0]?.startedAt ?? 0).padStart(15, '0')}`,
@@ -60,7 +62,7 @@ export function buildTrips(library: Library): { trips: Trip[]; trash: Trip[] } {
     });
   }
   all.sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1));
-  return { trips: all.filter((t) => t.deletedAt === null), trash: all.filter((t) => t.deletedAt !== null) };
+  return { trips: all.filter((t) => t.deletedAt === null && !t.flight?.cancelled_at), trash: all.filter((t) => t.deletedAt !== null) };
 }
 
 export const flightNumber = (flight: FlightData | null) => (flight?.number ? `${flight.carrier ?? ''} ${flight.number}`.trim() : null);
