@@ -93,7 +93,7 @@ export function watchHarness(start: number, limits?: WatchLimits) {
   const { store, close } = flightStore();
   const errors: string[] = [];
   const settings = { ...provider };
-  const status = new FlightStatusService(() => settings, store, network.fetch, () => clock.now);
+  const status = new FlightStatusService(() => settings, store, network.fetch, () => clock.now, async () => undefined);
   const watches = new WatchService(store, status, {
     fetcher: network.fetch,
     now: () => clock.now,

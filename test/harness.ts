@@ -49,7 +49,7 @@ export async function startInstance(options: { config?: Partial<Config>; env?: N
   const clock = { now: options.now ?? Date.parse('2026-12-22T12:00:00Z') };
   const network = new FakeNetwork();
   const { app, ctx } = await buildServer({
-    config: { ...testConfig, ...options.config }, env: options.env, inMemory: true, fetcher: network.fetch, now: () => clock.now,
+    config: { ...testConfig, ...options.config }, env: options.env, inMemory: true, fetcher: network.fetch, now: () => clock.now, wait: async () => undefined,
     issueCertificate: options.issueCertificate,
   });
   const browser = () => new Browser((request) => app.inject(request));

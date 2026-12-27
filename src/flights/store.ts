@@ -12,9 +12,9 @@ export interface FlightQuery {
   to: string;
 }
 
-export interface CacheEntry {
-  /** Null records a "flight not found" answer (negative cache). */
-  report: FlightStatusReport | null;
+export interface CacheEntry<T = FlightStatusReport> {
+  /** Null records a "not found" answer (negative cache). */
+  value: T | null;
   cachedAt: number;
 }
 
@@ -58,15 +58,16 @@ export class FlightStore {
     this.db = db;
   }
 
-  getCacheEntry(key: string, now: number): CacheEntry | null {
+  /** `T` is what was saved under that key: the key says what was asked. */
+  getCacheEntry<T = FlightStatusReport>(key: string, now: number): CacheEntry<T> | null {
     const row = this.db.get('SELECT response_json, cached_at FROM status_cache WHERE cache_key = ?', key);
     if (!row || now - Number(row.cached_at) > CACHE_MAX_AGE_MS) return null;
-    return { report: parseReport(row.response_json), cachedAt: Number(row.cached_at) };
+    return { value: row.response_json ? (JSON.parse(String(row.response_json)) as T) : null, cachedAt: Number(row.cached_at) };
   }
 
-  setCacheEntry(key: string, report: FlightStatusReport | null, now: number): void {
+  setCacheEntry(key: string, value: unknown, now: number): void {
     this.db.run(`INSERT INTO status_cache (cache_key, response_json, cached_at) VALUES (?, ?, ?)
-      ON CONFLICT (cache_key) DO UPDATE SET response_json = excluded.response_json, cached_at = excluded.cached_at`, key, json(report), now);
+      ON CONFLICT (cache_key) DO UPDATE SET response_json = excluded.response_json, cached_at = excluded.cached_at`, key, json(value), now);
   }
 
   /** Drops provider data past the retention limit and watches past their expiry. */

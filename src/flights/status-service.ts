@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
 import { fetchAeroDataBoxStatus, type AeroDataBoxGateway, type FlightStatusReport, type StatusFetch, type StatusProviderId, ProviderError } from './aerodatabox.ts';
 import { fetchAirLabsStatus } from './airlabs.ts';
-import { fetchFlightAwareStatus } from './flightaware.ts';
+import type { AircraftPosition } from './aircraft-position.ts';
+import { fetchFlightAwareHistory, fetchFlightAwareStatus, fetchFlightAwareTrack } from './flightaware.ts';
+import { fetchInbound, type InboundFlight } from './inbound.ts';
+import { searchRoute, type RouteFlight } from './route-search.ts';
 import type { FlightQuery, FlightStore } from './store.ts';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 /** How long a "flight not found" answer is reused before asking the provider again. */
 export const NOT_FOUND_TTL_MS = 30 * MINUTE;
@@ -21,6 +25,29 @@ export interface StatusResult {
   stale: boolean;
   /** When this answer was fetched from the provider. */
   fetchedAt: number;
+}
+
+/** What a provider answered to one question, or the cache for it. */
+interface Answer<T> extends Omit<StatusResult, 'report'> {
+  value: T | null;
+  provider: StatusProviderId;
+}
+
+/** One kind of request: every kind shares the cache, the limits and the order of the providers. */
+interface Question<T> {
+  /** Tells its answers apart in the cache, with the provider and its key. */
+  id: readonly string[];
+  /** How long an answer is good for. */
+  ttl(value: T | null, now: number): number;
+  /** Null when this provider does not know. */
+  ask(source: ProviderSettings, now: number, get: StatusFetch): Promise<T | null>;
+}
+
+export interface RouteDay {
+  from: string;
+  to: string;
+  /** Local departure date. */
+  date: string;
 }
 
 export interface StatusOptions {
@@ -48,6 +75,14 @@ export interface ProviderSettings {
   dailyCallsPerUser: number;
 }
 
+/** Provider requests counted by this instance; a null limit means there is none. */
+export interface UsageLimits {
+  /** Those of one account since midnight UTC, its watches included. */
+  day: { used: number; limit: number | null };
+  /** Those of everyone since the first of the month, UTC. */
+  month: { used: number; limit: number | null };
+}
+
 /** A limit set on this instance, not one of the provider's. */
 class BudgetError extends ProviderError {
   constructor(message: string) {
@@ -71,7 +106,12 @@ const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : Number
  */
 export function freshnessTtl(report: FlightStatusReport | null, now: number): number {
   if (!report) return NOT_FOUND_TTL_MS;
-  if (TERMINAL.has(report.status)) return 6 * HOUR;
+  if (TERMINAL.has(report.status)) {
+    // On the ground: the gate time, which the logbook keeps, and the belt are still to come.
+    const landing = time(report.arrival.gateTime.estimated ?? report.arrival.runwayTime.actual ?? report.arrival.gateTime.scheduled);
+    const complete = report.status === 'cancelled' || report.arrival.gateTime.actual !== null;
+    return !complete && now - landing < 6 * HOUR ? 10 * MINUTE : 6 * HOUR;
+  }
   if (MOVING.has(report.status)) return 5 * MINUTE;
   const departure = time(report.departure.gateTime.estimated ?? report.departure.gateTime.scheduled);
   const arrival = time(report.arrival.gateTime.estimated ?? report.arrival.gateTime.scheduled);
@@ -87,10 +127,29 @@ export function freshnessTtl(report: FlightStatusReport | null, now: number): nu
   return 12 * HOUR;
 }
 
-export function statusCacheKey(provider: StatusProviderId, gateway: string, key: string, query: FlightQuery): string {
-  const keyFingerprint = createHash('sha256').update(key).digest('hex');
-  return createHash('sha256').update([provider, gateway, keyFingerprint, query.number, query.date, query.from, query.to].join('|')).digest('hex');
+/** Changes with what a cached report holds: one kept by an older version would lack its references. */
+const CACHE_VERSION = 2;
+
+function cacheKeyOf(source: Pick<ProviderSettings, 'provider' | 'gateway' | 'key'>, id: readonly string[]): string {
+  const keyFingerprint = createHash('sha256').update(source.key).digest('hex');
+  return createHash('sha256').update([CACHE_VERSION, source.provider, source.gateway, keyFingerprint, ...id].join('|')).digest('hex');
 }
+
+const flightId = (query: FlightQuery) => [query.number, query.date, query.from, query.to] as const;
+
+/** GET /flights of FlightAware reaches ten days back; older flights are in its history, on its paid tiers. */
+const FLIGHTAWARE_RECENT_DAYS = 9;
+const isOld = (date: string, now: number) => Math.floor((now - Date.parse(`${date}T00:00:00Z`)) / DAY) > FLIGHTAWARE_RECENT_DAYS;
+
+const HISTORY_REST_MS = 6 * HOUR;
+
+/** A timetable hardly moves in a day. */
+const ROUTE_TTL_MS = 12 * HOUR;
+/** AeroDataBox counts two units a request. */
+const INBOUND_TTL_MS = { flightaware: 10 * MINUTE, other: 25 * MINUTE };
+/** The free AeroDataBox plan answers one request a second, whoever asks. */
+const AERODATABOX_GAP_MS = 1100;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const sourceKey = (source: ProviderSettings) => createHash('sha256').update([source.provider, source.gateway, source.key].join('|')).digest('hex');
 
@@ -111,11 +170,17 @@ export class FlightStatusService {
   private readonly fetcher: typeof fetch;
   private readonly now: () => number;
   /** Identical requests made at the same time share one provider call. */
-  private readonly pending = new Map<string, Promise<StatusResult>>();
+  private readonly pending = new Map<string, Promise<Answer<unknown>>>();
   /** Providers left alone for a while, by provider and key: a new key starts afresh. */
   private readonly resting = new Map<string, { until: number; error: ProviderError }>();
 
-  constructor(provider: () => ProviderSettings, store: FlightStore, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
+  /** FlightAware keys without the paid history, and until when: its refusal says nothing about the key itself, and the plan may change. */
+  private readonly withoutHistory = new Map<string, number>();
+  private readonly wait: (ms: number) => Promise<void>;
+  private nextAeroDataBoxAt = 0;
+
+  constructor(provider: () => ProviderSettings, store: FlightStore, fetcher: typeof fetch = fetch, now: () => number = Date.now, wait = sleep) {
+    this.wait = wait;
     this.provider = provider;
     this.store = store;
     this.fetcher = fetcher;
@@ -141,25 +206,121 @@ export class FlightStatusService {
     });
   }
 
+  /** What an account has used and may still use, so that the phone can show it and pace itself. */
+  usage(userId: string): UsageLimits {
+    const now = this.now();
+    const { monthlyCalls, dailyCallsPerUser } = this.provider();
+    return {
+      day: { used: this.store.providerCalls(now, userId).today, limit: dailyCallsPerUser || null },
+      month: { used: this.store.providerCalls(now).month, limit: monthlyCalls || null },
+    };
+  }
+
   cacheKey(query: FlightQuery): string {
-    const config = this.provider();
-    return statusCacheKey(config.provider, config.gateway, config.key, query);
+    return cacheKeyOf(this.provider(), flightId(query));
+  }
+
+  async getStatus(query: FlightQuery, options: StatusOptions): Promise<StatusResult> {
+    const { value, cached, stale, fetchedAt } = await this.answer(this.usable(options), this.statusOf(query), options);
+    return { report: value, cached, stale, fetchedAt };
+  }
+
+  /** Flights of a route on a day, to find the number of one. Null when no provider lists any. */
+  async searchRoute(route: RouteDay, options: StatusOptions): Promise<{ flights: RouteFlight[]; provider: StatusProviderId } | null> {
+    const { value, provider } = await this.answer<RouteFlight[]>(this.usable(options), {
+      id: ['route', route.date, route.from, route.to],
+      ttl: (flights) => (flights ? ROUTE_TTL_MS : NOT_FOUND_TTL_MS),
+      ask: async (source, now, get) => {
+        const flights = await searchRoute(source.provider, { ...route, key: source.key, gateway: source.gateway, now }, get);
+        return flights.length ? flights : null;
+      },
+    }, options);
+    return value && { flights: value, provider };
+  }
+
+  /** The flight its aircraft makes just before, from the provider that answers for the flight itself. */
+  async getInbound(query: FlightQuery, options: StatusOptions): Promise<InboundFlight | null> {
+    const { report } = await this.getStatus(query, options);
+    // Another aircraft may be assigned later: the answer only holds for this one.
+    const aircraft = report?.refs?.inbound ?? report?.aircraft?.registration;
+    if (!report || !aircraft) return null;
+    const { value } = await this.answer<InboundFlight>(this.usable({ ...options, only: report.provider }), {
+      id: ['inbound', ...flightId(query), aircraft],
+      ttl: () => (report.provider === 'flightaware' ? INBOUND_TTL_MS.flightaware : INBOUND_TTL_MS.other),
+      ask: (source, now, get) => fetchInbound(report, { key: source.key, gateway: source.gateway, date: query.date, now }, get),
+    }, options);
+    return value;
+  }
+
+  /** The path a finished flight flew. Only FlightAware has it: for the others, the app reads public ADS-B. */
+  async getTrack(query: FlightQuery, options: StatusOptions): Promise<AircraftPosition[] | null> {
+    const { report } = await this.getStatus(query, options);
+    const id = report?.refs?.flight;
+    if (report?.provider !== 'flightaware' || !id || !TERMINAL.has(report.status)) return null;
+    const { value } = await this.answer<AircraftPosition[]>(this.usable({ ...options, only: 'flightaware' }), {
+      id: ['track', id],
+      ttl: (positions) => (positions ? DAY : NOT_FOUND_TTL_MS),
+      ask: async (source, now, get) => {
+        const old = isOld(query.date, now);
+        const positions = await this.withHistory(source, old, () => fetchFlightAwareTrack(source.key, id, old, get));
+        return positions?.length ? positions : null;
+      },
+    }, options);
+    return value;
+  }
+
+  private statusOf(query: FlightQuery): Question<FlightStatusReport> {
+    return {
+      id: flightId(query),
+      ttl: freshnessTtl,
+      ask: (source, now, get) => {
+        const request = { key: source.key, flightNumber: query.number, date: query.date, from: query.from, to: query.to, now };
+        switch (source.provider) {
+          case 'aerodatabox':
+            return fetchAeroDataBoxStatus({ ...request, gateway: source.gateway }, get);
+          case 'flightaware':
+            return isOld(query.date, now)
+              ? this.withHistory(source, true, () => fetchFlightAwareHistory(request, get))
+              : fetchFlightAwareStatus(request, get);
+          case 'airlabs':
+            return fetchAirLabsStatus(request, get);
+        }
+      },
+    };
+  }
+
+  /** A plan without the history cannot tell: the next provider is asked, and the key stays in use. */
+  private async withHistory<T>(source: ProviderSettings, history: boolean, run: () => Promise<T | null>): Promise<T | null> {
+    if (!history) return run();
+    const id = sourceKey(source);
+    if (this.now() < (this.withoutHistory.get(id) ?? 0)) return null;
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof ProviderError) || error.kind !== 'auth') throw error;
+      this.withoutHistory.set(id, this.now() + HISTORY_REST_MS);
+      return null;
+    }
+  }
+
+  private usable(options: StatusOptions): ProviderSettings[] {
+    const sources = this.sources().filter((source) => !options.only || source.provider === options.only);
+    if (!sources.length) throw new ProviderNotConfiguredError('No flight data key is configured');
+    return sources;
   }
 
   /**
-   * The first provider that knows the flight answers alone: reports are never merged, which
-   * FlightAware forbids and which would leave no single source to credit.
+   * The first provider that knows answers alone: answers are never merged, which FlightAware forbids
+   * and which would leave no single source to credit.
    */
-  async getStatus(query: FlightQuery, options: StatusOptions): Promise<StatusResult> {
-    const sources = this.sources().filter((source) => !options.only || source.provider === options.only);
-    if (!sources.length) throw new ProviderNotConfiguredError('No flight data key is configured');
+  private async answer<T>(sources: ProviderSettings[], question: Question<T>, options: StatusOptions): Promise<Answer<T>> {
     if (sources.length === 1) {
-      const result = await this.ask(sources[0]!, query, options);
+      const result = await this.ask(sources[0]!, question, options);
       this.resting.delete(sourceKey(sources[0]!));
       return result;
     }
 
-    let unknown: StatusResult | null = null;
+    let unknown: Answer<T> | null = null;
     const errors: unknown[] = [];
     for (const source of sources) {
       const id = sourceKey(source);
@@ -169,9 +330,9 @@ export class FlightStatusService {
         continue;
       }
       try {
-        const result = await this.ask(source, query, { ...options, allowStale: false });
+        const result = await this.ask(source, question, { ...options, allowStale: false });
         this.resting.delete(id);
-        if (result.report) return result;
+        if (result.value) return result;
         unknown ??= result;
       } catch (error) {
         errors.push(error);
@@ -182,8 +343,8 @@ export class FlightStatusService {
     }
     if (options.allowStale && errors.some(isTransient)) {
       for (const source of sources) {
-        const entry = this.store.getCacheEntry(statusCacheKey(source.provider, source.gateway, source.key, query), this.now());
-        if (entry?.report) return { report: entry.report, cached: true, stale: true, fetchedAt: entry.cachedAt };
+        const entry = this.store.getCacheEntry<T>(cacheKeyOf(source, question.id), this.now());
+        if (entry?.value) return { value: entry.value, provider: source.provider, cached: true, stale: true, fetchedAt: entry.cachedAt };
       }
     }
     // One provider that answers is enough for the watches to go on.
@@ -192,55 +353,46 @@ export class FlightStatusService {
     throw errors.sort((a, b) => severity(a) - severity(b))[0];
   }
 
-  private async ask(provider: ProviderSettings, query: FlightQuery, options: StatusOptions): Promise<StatusResult> {
-    const key = statusCacheKey(provider.provider, provider.gateway, provider.key, query);
+  private async ask<T>(source: ProviderSettings, question: Question<T>, options: StatusOptions): Promise<Answer<T>> {
+    const key = cacheKeyOf(source, question.id);
     const now = this.now();
-    const entry = this.store.getCacheEntry(key, now);
-    if (entry) {
-      const ttl = options.maxAgeMs ?? freshnessTtl(entry.report, now);
-      if (now - entry.cachedAt <= ttl) return { report: entry.report, cached: true, stale: false, fetchedAt: entry.cachedAt };
-    }
+    const entry = this.store.getCacheEntry<T>(key, now);
+    const fromCache = (stale: boolean): Answer<T> => ({ value: entry!.value, provider: source.provider, cached: true, stale, fetchedAt: entry!.cachedAt });
+    if (entry && now - entry.cachedAt <= (options.maxAgeMs ?? question.ttl(entry.value, now))) return fromCache(false);
     try {
-      let pending = this.pending.get(key);
+      let pending = this.pending.get(key) as Promise<Answer<T>> | undefined;
       if (!pending) {
-        pending = this.fetchStatus(key, query, options, provider).finally(() => this.pending.delete(key));
+        pending = this.fetchAnswer(key, source, question, options).finally(() => this.pending.delete(key));
         this.pending.set(key, pending);
       }
       return await pending;
     } catch (error) {
-      if (options.allowStale && entry?.report && isTransient(error)) {
-        return { report: entry.report, cached: true, stale: true, fetchedAt: entry.cachedAt };
-      }
+      if (options.allowStale && entry?.value && isTransient(error)) return fromCache(true);
       throw error;
     }
   }
 
-  private async fetchStatus(key: string, query: FlightQuery, options: StatusOptions, provider: ProviderSettings): Promise<StatusResult> {
-    const now = this.now();
+  private async fetchAnswer<T>(key: string, source: ProviderSettings, question: Question<T>, options: StatusOptions): Promise<Answer<T>> {
     const get: StatusFetch = async (url, init) => {
       // Counted per request: one answer can take several, or none for a date the provider does not cover.
-      this.takeBudget(provider, options);
+      this.takeBudget(source, options);
+      if (source.provider === 'aerodatabox') await this.aeroDataBoxTurn();
       // A redirect would carry the key header to another host: refuse it.
       const response = await this.fetcher(url, { headers: init.headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
       return { status: response.status, json: () => response.json() as Promise<unknown> };
     };
-    const request = { key: provider.key, flightNumber: query.number, date: query.date, from: query.from, to: query.to };
-    let report: FlightStatusReport | null;
-    switch (provider.provider) {
-      case 'aerodatabox':
-        report = await fetchAeroDataBoxStatus({ ...request, gateway: provider.gateway }, get);
-        break;
-      case 'flightaware':
-        report = await fetchFlightAwareStatus({ ...request, now }, get);
-        break;
-      case 'airlabs':
-        report = await fetchAirLabsStatus({ ...request, now }, get);
-        break;
-    }
+    let value = await question.ask(source, this.now(), get);
     const fetchedAt = this.now();
-    if (report) report = { ...report, fetchedAt };
-    this.store.setCacheEntry(key, report, fetchedAt);
-    return { report, cached: false, stale: false, fetchedAt };
+    if (value && typeof value === 'object' && 'fetchedAt' in value) value = { ...value, fetchedAt };
+    this.store.setCacheEntry(key, value, fetchedAt);
+    return { value, provider: source.provider, cached: false, stale: false, fetchedAt };
+  }
+
+  private async aeroDataBoxTurn(): Promise<void> {
+    const now = this.now();
+    const at = Math.max(now, this.nextAeroDataBoxAt);
+    this.nextAeroDataBoxAt = at + AERODATABOX_GAP_MS;
+    if (at > now) await this.wait(at - now);
   }
 
   /** Counts the call before it is made, so parallel requests cannot overrun the limits. */
